@@ -1,10 +1,10 @@
 import { useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 
-export const NAV_PATHS = ["/", "/queue", "/library", "/favorites", "/settings"];
+export const NAV_PATHS = ["/", "/queue", "/library", "/favorites", "/settings", "/converter"];
 export const LINK_INPUT_ID = "youtube-link";
 
-/** Ctrl+1–5 switches pages; Ctrl+L jumps to the link box. */
+/** Ctrl+1–6 switches pages; Ctrl+L jumps to the link box. */
 export function useShortcuts() {
   const navigate = useNavigate();
 

@@ -69,8 +69,8 @@ export default function Queue() {
         title="Queue"
         description={
           queue.length
-            ? `${running} downloading, ${waiting.length} waiting. Up to ${concurrency} at once.`
-            : "Downloads run here, in the order you set."
+            ? `${running} running, ${waiting.length} waiting. Up to ${concurrency} at once.`
+            : "Downloads and conversions run here in the order you set."
         }
       >
         {running + waiting.length > 0 ? (
@@ -103,7 +103,10 @@ export default function Queue() {
       </PageHeader>
 
       {queue.length > 0 ? (
-        <div className="mt-5 flex h-8 items-center gap-2 pl-[17px]">
+        <div className="mt-5 flex min-h-8 flex-wrap items-center gap-2 pl-[17px]">
+          {queue.some((job) => job.conversion && (job.status === "running" || job.status === "paused")) && (
+            <p className="w-full pb-1 text-xs text-muted">Paused conversions restart from the beginning of the file.</p>
+          )}
           <label className="mr-2 flex cursor-pointer items-center gap-4 text-sm text-muted">
             <input
               type="checkbox"
@@ -134,11 +137,12 @@ export default function Queue() {
           className="mt-5"
           icon={ListVideo}
           title="Nothing in the queue"
-          body="Preview a YouTube link, pick a format, and it will download here."
+          body="Add a YouTube link or convert a file on your computer."
           action={
-            <Link to="/" className="btn btn-primary">
-              Add a link
-            </Link>
+            <div className="flex gap-2">
+              <Link to="/" className="btn btn-primary">Add a link</Link>
+              <Link to="/converter" className="btn">Convert files</Link>
+            </div>
           }
         />
       ) : (

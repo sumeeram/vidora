@@ -2,6 +2,7 @@ import { HashRouter, Navigate, Route, Routes, useLocation } from "react-router-d
 import { AnimatePresence, motion } from "motion/react";
 import { Shell } from "./components/Shell";
 import Home from "./pages/Home";
+import Converter from "./pages/Converter";
 import Queue from "./pages/Queue";
 import Library from "./pages/Library";
 import Favorites from "./pages/Favorites";
@@ -20,6 +21,7 @@ function AnimatedRoutes() {
       >
         <Routes location={location}>
           <Route path="/" element={<Home />} />
+          <Route path="/converter" element={<Converter />} />
           <Route path="/queue" element={<Queue />} />
           <Route path="/library" element={<Library />} />
           <Route path="/favorites" element={<Favorites />} />

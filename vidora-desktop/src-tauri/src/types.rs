@@ -80,6 +80,8 @@ impl Default for JobOptions {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Job {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversion: Option<crate::convert::Conversion>,
     pub id: String,
     pub url: String,
     pub title: String,

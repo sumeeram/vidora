@@ -1,4 +1,5 @@
 mod commands;
+mod convert;
 mod db;
 mod paths;
 mod queue;
@@ -57,6 +58,8 @@ pub fn run() {
             commands::fetch_info,
             commands::enqueue,
             commands::enqueue_batch,
+            convert::inspect_media,
+            convert::enqueue_conversions,
             commands::get_queue,
             commands::pause_job,
             commands::resume_job,

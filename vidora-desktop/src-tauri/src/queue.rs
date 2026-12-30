@@ -26,6 +26,7 @@ pub struct QueueState {
 struct JobFlags {
     cancel: AtomicBool,
     pause: AtomicBool,
+    temp: Mutex<Option<tempfile::TempPath>>,
 }
 
 impl Default for QueueState {
@@ -68,6 +69,9 @@ fn try_start(app: &AppHandle) {
         if let Some(index) = next_startable(&q.jobs) {
             let job = &mut q.jobs[index];
             job.status = JobStatus::Running;
+            if job.conversion.is_some() {
+                job.progress = 0.0;
+            }
             job.error = None;
             job.stage = Some("Preparing".into());
             let job = job.clone();
@@ -88,17 +92,37 @@ fn try_start(app: &AppHandle) {
     }
 }
 
-/// First waiting job whose video is not already downloading. Two jobs for one
-/// video share temporary files (cover, subtitles) and would delete each other's.
+/// Downloads of one video share temporary files. Conversions use unique paths.
 fn next_startable(jobs: &[Job]) -> Option<usize> {
     jobs.iter().position(|job| {
         job.status == JobStatus::Queued
             && !jobs.iter().any(|other| {
                 other.status == JobStatus::Running
+                    && job.conversion.is_none()
                     && (other.url == job.url
                         || (job.video_id.is_some() && other.video_id == job.video_id))
             })
     })
+}
+
+fn start_process(
+    app: &AppHandle,
+    job: &Job,
+    flags: &JobFlags,
+) -> Result<(tauri::async_runtime::Receiver<CommandEvent>, CommandChild), String> {
+    let dir = &job.options.output_dir;
+    std::fs::create_dir_all(dir).map_err(|e| format!("Cannot create output folder: {e}"))?;
+    if let Some(conversion) = &job.conversion {
+        let temp = conversion.temporary_output(dir)?;
+        let args = conversion.args(&temp);
+        *flags.temp.lock() = Some(temp);
+        ytdlp::sidecar_command(app, "ffmpeg")?
+            .args(args)
+            .spawn()
+            .map_err(|e| format!("Cannot start FFmpeg: {e}"))
+    } else {
+        ytdlp::spawn_ytdlp(app, ytdlp::build_download_args(app, job)?)
+    }
 }
 
 async fn run_job(app: AppHandle, job: Job, flags: Arc<JobFlags>) {
@@ -109,26 +133,7 @@ async fn run_job(app: AppHandle, job: Job, flags: Arc<JobFlags>) {
         q.children.insert(job.id.clone(), child_slot.clone());
     }
 
-    let args = match ytdlp::build_download_args(&app, &job) {
-        Ok(args) => args,
-        Err(err) => {
-            finish(&app, &job.id, JobStatus::Failed, None, Some(err));
-            return;
-        }
-    };
-
-    if let Err(err) = std::fs::create_dir_all(&job.options.output_dir) {
-        finish(
-            &app,
-            &job.id,
-            JobStatus::Failed,
-            None,
-            Some(format!("Cannot create output folder: {err}")),
-        );
-        return;
-    }
-
-    let spawned = ytdlp::spawn_ytdlp(&app, args);
+    let spawned = start_process(&app, &job, &flags);
     let (mut rx, child) = match spawned {
         Ok(pair) => pair,
         Err(err) => {
@@ -148,10 +153,19 @@ async fn run_job(app: AppHandle, job: Job, flags: Arc<JobFlags>) {
 
     while let Some(event) = rx.recv().await {
         match event {
+            CommandEvent::Stderr(bytes) if job.conversion.is_some() => {
+                let line = String::from_utf8_lossy(&bytes);
+                if !line.trim().is_empty() && tracker.error.is_none() {
+                    tracker.error = Some(line.trim().to_owned());
+                }
+            }
             CommandEvent::Stdout(bytes) | CommandEvent::Stderr(bytes) => {
                 let mut important = false;
                 for line in splitter.push(&bytes) {
-                    important |= tracker.line(&line);
+                    important |= match &job.conversion {
+                        Some(conversion) => conversion.progress(&mut tracker, &line),
+                        None => tracker.line(&line),
+                    };
                 }
                 if important || last_emit.elapsed() >= PROGRESS_INTERVAL {
                     last_emit = Instant::now();
@@ -164,6 +178,21 @@ async fn run_job(app: AppHandle, job: Job, flags: Arc<JobFlags>) {
         }
     }
 
+    let temp = flags.temp.lock().take();
+    if let Some(conversion) = &job.conversion {
+        if exit_code == 0 {
+            let result = temp
+                .ok_or_else(|| "Conversion interrupted during shutdown.".to_string())
+                .and_then(|temp| conversion.publish(temp));
+            match result {
+                Ok(path) => tracker.output_path = Some(path),
+                Err(err) => {
+                    tracker.error = Some(err);
+                    exit_code = 1;
+                }
+            }
+        }
+    }
     let output_path = tracker.output_path;
     // A job that finished just before the click is done, not paused or cancelled.
     if exit_code == 0 {
@@ -175,9 +204,14 @@ async fn run_job(app: AppHandle, job: Job, flags: Arc<JobFlags>) {
     } else if flags.pause.load(Ordering::SeqCst) {
         finish(&app, &job.id, JobStatus::Paused, None, None);
     } else {
+        let tool = if job.conversion.is_some() {
+            "FFmpeg"
+        } else {
+            "yt-dlp"
+        };
         let msg = tracker
             .error
-            .unwrap_or_else(|| format!("yt-dlp exited with code {exit_code}"));
+            .unwrap_or_else(|| format!("{tool} exited with code {exit_code}"));
         notify(&app, format!("Failed · {}", job.title));
         finish(&app, &job.id, JobStatus::Failed, None, Some(msg));
     }
@@ -214,6 +248,8 @@ fn finish(
         job.stage = None;
         if status == JobStatus::Completed {
             job.progress = 100.0;
+        } else if job.conversion.is_some() && status == JobStatus::Paused {
+            job.progress = 0.0;
         }
     }
     q.children.remove(id);
@@ -231,10 +267,15 @@ fn emit_locked(app: &AppHandle, jobs: &[Job]) {
 }
 
 fn persist_history(app: &AppHandle, job: &Job, output_path: Option<String>) {
+    let converted_name = output_path
+        .as_deref()
+        .filter(|_| job.conversion.is_some())
+        .and_then(|path| std::path::Path::new(path).file_name())
+        .map(|name| name.to_string_lossy().into_owned());
     let item = HistoryItem {
         id: Uuid::new_v4().to_string(),
         video_id: job.video_id.clone(),
-        title: job.title.clone(),
+        title: converted_name.unwrap_or_else(|| job.title.clone()),
         channel: job.channel.clone(),
         thumbnail: job.thumbnail.clone(),
         url: job.url.clone(),
@@ -320,7 +361,7 @@ pub fn remove_jobs(app: &AppHandle, ids: &[String]) {
     emit_locked(app, &q.jobs);
 }
 
-/// Stops every download before the app exits; they resume from disk next time.
+/// Stop child processes and discard any incomplete conversion output.
 pub fn shutdown(app: &AppHandle) {
     let state = app.state::<crate::AppState>();
     let q = state.queue.lock();
@@ -330,6 +371,9 @@ pub fn shutdown(app: &AppHandle) {
         }
         if let Some(child) = slot.lock().take() {
             kill_tree(child);
+        }
+        if let Some(flags) = q.flags.get(id) {
+            flags.temp.lock().take();
         }
     }
     // Progress is not saved while downloading, so record where each job got to.
@@ -464,10 +508,42 @@ mod tests {
     }
 
     #[test]
+    fn restores_downloads_and_conversions_together() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);")
+            .unwrap();
+        let mut download = job("a", "running");
+        download.progress = 42.0;
+        let mut local = job("b", "running");
+        local.progress = 33.0;
+        local.url.clear();
+        local.video_id = None;
+        local.conversion = Some(
+            serde_json::from_value(serde_json::json!({
+                "source": "track.wav", "duration": 5,
+                "profile": { "target": "mp3", "quality": "balanced", "bitrate": 192,
+                    "mute": false, "normalize": false, "start": 0 }
+            }))
+            .unwrap(),
+        );
+        db::save_queue(&db, &[download, local, job("c", "completed")]).unwrap();
+        let jobs = db::load_queue(&db);
+        assert_eq!(jobs.len(), 2);
+        assert!(jobs.iter().all(|j| j.status == JobStatus::Paused));
+        assert_eq!(jobs[0].progress, 42.0);
+        assert_eq!(jobs[1].progress, 0.0);
+        assert!(jobs[0].conversion.is_none());
+        assert!(jobs[1].conversion.is_some());
+    }
+
+    #[test]
     fn same_video_never_runs_twice_at_once() {
         let jobs = [job("a", "running"), job("a", "queued"), job("b", "queued")];
         assert_eq!(next_startable(&jobs), Some(2));
         assert_eq!(next_startable(&jobs[..2]), None);
-        assert_eq!(next_startable(&[job("a", "completed"), job("a", "queued")]), Some(1));
+        assert_eq!(
+            next_startable(&[job("a", "completed"), job("a", "queued")]),
+            Some(1)
+        );
     }
 }

@@ -1,16 +1,17 @@
 import { NavLink, Outlet } from "react-router-dom";
 import { MotionConfig } from "motion/react";
 import clsx from "clsx";
-import { House, Library, ListVideo, Settings, Star } from "lucide-react";
+import { ArrowRightLeft, House, Library, ListVideo, Settings, Star } from "lucide-react";
 import { BrandMark } from "./BrandMark";
 import { ToastHost } from "./ToastHost";
 import { useApp } from "../store/app";
 import { useAppBootstrap } from "../hooks/useAppBootstrap";
 import { useClipboardWatch } from "../hooks/useClipboardWatch";
-import { useShortcuts } from "../hooks/useShortcuts";
+import { NAV_PATHS, useShortcuts } from "../hooks/useShortcuts";
 
 const links = [
   { to: "/", label: "Home", icon: House },
+  { to: "/converter", label: "Converter", icon: ArrowRightLeft },
   { to: "/queue", label: "Queue", icon: ListVideo },
   { to: "/library", label: "Library", icon: Library },
   { to: "/favorites", label: "Favorites", icon: Star },
@@ -38,12 +39,12 @@ export function Shell() {
             <span className="font-display text-lg font-semibold tracking-tight">Vidora</span>
           </div>
           <nav className="mt-4 flex flex-col gap-1" aria-label="Main">
-            {links.map((link, index) => (
+            {links.map((link) => (
               <NavLink
                 key={link.to}
                 to={link.to}
                 end={link.to === "/"}
-                title={`${link.label} (Ctrl+${index + 1})`}
+                title={`${link.label} (Ctrl+${NAV_PATHS.indexOf(link.to) + 1})`}
                 className={({ isActive }) =>
                   clsx(
                     "flex h-10 items-center gap-3 rounded-lg px-3 text-sm font-semibold transition-colors",
@@ -63,7 +64,7 @@ export function Shell() {
             {running.length > 0 ? (
               <NavLink to="/queue" className="block hover:text-base-content">
                 <span className="flex justify-between tabular-nums">
-                  <span>{running.length} downloading</span>
+                  <span>{running.length} running</span>
                   <span>{Math.round(progress)}%</span>
                 </span>
                 <span className="mt-2 block h-1 overflow-hidden rounded-full bg-base-300">

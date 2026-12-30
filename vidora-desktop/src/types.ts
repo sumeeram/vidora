@@ -30,7 +30,30 @@ export interface JobOptions {
   noPlaylist: boolean;
 }
 
+export interface LocalMedia {
+  path: string;
+  size: number;
+  duration: number | null;
+  video: string | null;
+  audio: string | null;
+}
+
+export type VideoTarget = "mp4" | "mkv" | "webm" | "mov";
+export type AudioTarget = "mp3" | "m4a" | "opus" | "wav" | "flac";
+
+export interface ConversionProfile {
+  target: VideoTarget | AudioTarget;
+  quality: "compact" | "balanced" | "high";
+  maxHeight: number | null;
+  bitrate: number;
+  mute: boolean;
+  normalize: boolean;
+  start: number;
+  end: number | null;
+}
+
 export interface Job {
+  conversion?: { source: string; duration: number | null; profile: ConversionProfile };
   id: string;
   url: string;
   title: string;

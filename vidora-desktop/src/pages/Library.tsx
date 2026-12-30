@@ -30,6 +30,7 @@ export default function Library() {
   const favorites = useApp((s) => s.favorites);
   const setHistory = useApp((s) => s.setHistory);
   const setPendingUrl = useApp((s) => s.setPendingUrl);
+  const [source, setSource] = useState("All files");
   const [query, setQuery] = useState("");
   const [format, setFormat] = useState("all");
   const [channel, setChannel] = useState("all");
@@ -45,14 +46,17 @@ export default function Library() {
     const q = query.trim().toLowerCase();
     return history
       .filter((item) => {
-        const haystack = `${item.title} ${item.channel ?? ""} ${item.url}`.toLowerCase();
+        if (source === "Conversions" && item.url) return false;
+        if (source === "Downloads" && !item.url) return false;
+        if (source === "Missing" && item.filesize != null) return false;
+        const haystack = `${item.title} ${item.channel ?? ""} ${item.url} ${item.filepath ?? ""}`.toLowerCase();
         if (q && !haystack.includes(q)) return false;
         if (format !== "all" && item.formatLabel?.trim() !== format) return false;
         if (channel !== "all" && item.channel?.trim() !== channel) return false;
         return matchesDateFilter(item.createdAt, date);
       })
       .sort(SORTS[sort].compare);
-  }, [history, query, format, channel, date, sort]);
+  }, [history, source, query, format, channel, date, sort]);
 
   const totalSize = rows.reduce((sum, item) => sum + (item.filesize ?? 0), 0);
 
@@ -64,6 +68,7 @@ export default function Library() {
   }
 
   function resetFilters() {
+    setSource("All files");
     setQuery("");
     setFormat("all");
     setChannel("all");
@@ -72,7 +77,7 @@ export default function Library() {
 
   return (
     <section>
-      <PageHeader title="Library" description="Everything you have downloaded with Vidora.">
+      <PageHeader title="Library" description="Your downloads and converted files.">
         <button className="btn btn-sm" onClick={() => void openDownloadFolder()}>
           <FolderOpen size={14} />
           Open folder
@@ -87,8 +92,8 @@ export default function Library() {
         <EmptyState
           className="mt-5"
           icon={LibraryIcon}
-          title="No downloads yet"
-          body="Finished downloads are listed here so you can find them again."
+          title="No files yet"
+          body="Downloads and converted files appear here when they finish."
           action={
             <Link to="/" className="btn btn-primary">
               Add a link
@@ -97,11 +102,23 @@ export default function Library() {
         />
       ) : (
         <>
-          <div className="mt-5 grid grid-cols-2 gap-2 lg:grid-cols-[minmax(0,1fr)_repeat(4,9rem)]">
-            <label className="input input-sm col-span-2 w-full lg:col-span-1">
+          <div className="mt-5 flex gap-1" role="group" aria-label="Library view">
+            {["All files", "Downloads", "Conversions", "Missing"].map((key) => (
+              <button
+                key={key}
+                className={`btn btn-sm ${source === key ? "btn-primary" : "btn-ghost text-muted"}`}
+                aria-pressed={source === key}
+                onClick={() => setSource(key)}
+              >
+                {key}
+              </button>
+            ))}
+          </div>
+          <div className="mt-3 grid grid-cols-2 gap-2 min-[1180px]:grid-cols-[minmax(0,1fr)_repeat(4,9rem)]">
+            <label className="input input-sm col-span-2 w-full min-[1180px]:col-span-1">
               <Search size={14} className="text-muted" aria-hidden />
               <input
-                placeholder="Search title, channel or link"
+                placeholder="Search title, path, channel or link"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 aria-label="Search library"
@@ -157,8 +174,8 @@ export default function Library() {
           <p className="mt-4 text-xs text-muted tabular-nums">
             {[
               rows.length === history.length
-                ? `${rows.length} ${rows.length === 1 ? "download" : "downloads"}`
-                : `${rows.length} of ${history.length} downloads`,
+                ? `${rows.length} ${rows.length === 1 ? "file" : "files"}`
+                : `${rows.length} of ${history.length} files`,
               formatBytes(totalSize),
             ]
               .filter(Boolean)
@@ -169,7 +186,7 @@ export default function Library() {
             {rows.length === 0 ? (
               <EmptyState
                 icon={Search}
-                title="No matching downloads"
+                title="No matching files"
                 body="Try a different search, or clear the filters."
                 action={
                   <button className="btn" onClick={resetFilters}>
@@ -200,7 +217,7 @@ export default function Library() {
       <ConfirmDialog
         open={confirmClear}
         title="Clear the whole list?"
-        body="This empties the library list. Your downloaded files stay on disk."
+        body="This empties the library list. Your files stay on disk."
         confirmLabel="Clear list"
         onConfirm={() =>
           void attempt("Could not clear", async () => {
@@ -227,7 +244,7 @@ function RemoveDialog({
   return (
     <ConfirmDialog
       open={item !== null}
-      title="Remove this download?"
+      title="Remove this file from the library?"
       body={item?.title ?? ""}
       confirmLabel="Move file to Recycle Bin"
       secondaryLabel="Keep file"

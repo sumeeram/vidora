@@ -1,6 +1,6 @@
 # Vidora
 
-Local-first YouTube downloader for Windows. Built with Tauri 2, React, DaisyUI, and bundled `yt-dlp` + `ffmpeg`.
+Local-first YouTube downloader and media converter for Windows. Built with Tauri 2, React, DaisyUI, and bundled `yt-dlp` + `ffmpeg`.
 
 Use it only for media you have the right to download.
 
@@ -24,6 +24,24 @@ npm run tauri dev
 ### Working on the UI in a browser
 
 `npm run dev` serves the UI without the backend, so nothing can be downloaded there. Add sample data with `http://localhost:1420/?demo=1`, or `?demo=preview` for a loaded video.
+
+### Convert local video and audio
+
+Open **Converter** with Ctrl+6, drop files onto the page, or use **Convert file** on a Library row. The converter uses bundled FFprobe and FFmpeg locally. No YouTube link or upload is required.
+
+- **Video** supports MP4, MKV and MOV with H.264, plus WebM with VP9. Choose a quality level and a maximum height. Smaller footage stays at its original size, subject to rounding to even dimensions.
+- **Audio** extracts sound from video or converts audio files to MP3, M4A (AAC), Opus, FLAC or WAV (16-bit PCM). Lossy outputs use stereo. The converter takes the first audio track and first video track, excluding cover art. Subtitles and additional tracks are omitted.
+- Trim in seconds or `mm:ss`, optionally normalize volume, or remove audio from a video. One set of options applies to every file in the batch.
+- Pick a destination or use the folder from Settings. Vidora writes to a temporary file and saves completed outputs as `name - converted.ext`, adding a number if needed. Existing files are preserved.
+- Downloads and conversions share the queue. Pausing a conversion discards the partial encode. Resuming restarts that file. Completed outputs appear in **Library → Conversions**.
+
+Run `npm test` for the converter selection and batch tests. To run the Rust suite including the FFmpeg smoke test after setup, run the following from `vidora-desktop`.
+
+```bash
+cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- --include-ignored
+```
+
+The smoke test generates a short local test pattern with a silent audio track and verifies all nine output formats with FFprobe.
 
 ### Behaviour worth knowing
 

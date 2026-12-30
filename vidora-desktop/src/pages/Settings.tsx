@@ -126,7 +126,7 @@ export default function SettingsPage() {
         <EmptyState tone="warning" icon={TriangleAlert} title="Engine not ready" body={sidecar.message} />
       ) : null}
 
-      <Group title="Downloads">
+      <Group title="Downloads and conversions">
         <Row label="Save to" hint={settings.outputDir}>
           <button className="btn btn-sm" onClick={() => void pickFolder()}>
             Change
@@ -150,9 +150,9 @@ export default function SettingsPage() {
             ))}
           </select>
         </Row>
-        <Row label="Downloads at once" hint="More is not always faster on a slow connection.">
+        <Row label="Jobs at once" hint="Downloads and conversions share these slots.">
           <Segmented
-            label="Downloads at once"
+            label="Jobs at once"
             options={[1, 2, 3, 4].map((value) => ({ value, label: String(value) }))}
             value={settings.concurrency}
             onChange={(concurrency) => void updateSettings({ concurrency })}
@@ -216,7 +216,7 @@ export default function SettingsPage() {
           />
         </Row>
         <ToggleRow
-          label="Notify when a download finishes or fails"
+          label="Notify when a job finishes or fails"
           checked={settings.notify}
           onChange={(notify) => void updateSettings({ notify })}
         />
@@ -276,7 +276,7 @@ export default function SettingsPage() {
       </Group>
 
       <p className="pb-4 text-xs text-muted">
-        Shortcuts: Ctrl+L goes to the link box, Ctrl+1 to Ctrl+5 switch pages.
+        Ctrl+L goes to the link box. Ctrl+1 to Ctrl+6 switch pages. Ctrl+6 opens the converter.
       </p>
     </section>
   );

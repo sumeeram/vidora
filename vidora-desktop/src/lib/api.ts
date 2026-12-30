@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  ConversionProfile,
+  LocalMedia,
   FavoriteItem,
   HistoryItem,
   Job,
@@ -21,6 +23,9 @@ export interface EnqueueShape {
 }
 
 export const api = {
+  inspectMedia: (path: string) => invoke<LocalMedia>("inspect_media", { path }),
+  enqueueConversions: (files: LocalMedia[], profile: ConversionProfile, outputDir: string) =>
+    invoke<void>("enqueue_conversions", { files, profile, outputDir }),
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<Settings>("save_settings", { settings }),
   sidecarStatus: () => invoke<SidecarStatus>("sidecar_status"),

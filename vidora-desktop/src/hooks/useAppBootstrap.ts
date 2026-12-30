@@ -69,8 +69,8 @@ export function useAppBootstrap() {
       const paused = queue.filter((job) => job.status === "paused").length;
       if (paused > 0) {
         useApp.getState().pushToast({
-          title: `${paused} unfinished ${paused === 1 ? "download" : "downloads"}`,
-          body: "Pick up where you left off.",
+          title: `${paused} unfinished ${paused === 1 ? "job" : "jobs"}`,
+          body: "Downloads resume and conversions restart from the beginning.",
           actionLabel: "Resume",
           onAction: () => void attempt("Could not resume", api.resumeAll),
         });

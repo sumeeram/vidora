@@ -42,9 +42,9 @@ export function QueueRow({
   const bar = BAR[job.status];
   const { status } = job;
   // No percentage yet, or a merge/convert step that does not report one.
-  const busy = status === "running" && (job.progress === 0 || job.stage !== "Downloading");
+  const busy = status === "running" && (job.progress === 0 || (!job.conversion && job.stage !== "Downloading"));
   const numbers = [
-    job.progress > 0 && (status === "running" || status === "paused") ? `${Math.round(job.progress)}%` : null,
+    job.progress > 0 && (status === "running" || (status === "paused" && !job.conversion)) ? `${Math.round(job.progress)}%` : null,
     job.speed,
     job.eta ? `${job.eta} left` : null,
   ].filter(Boolean);
@@ -74,7 +74,7 @@ export function QueueRow({
           {job.title}
         </h2>
         <p className="mt-0.5 truncate text-xs text-muted">
-          {[job.channel, job.format.label].filter(Boolean).join(" · ")}
+          {[job.conversion ? "Convert to" : job.channel, job.format.label, job.conversion && status === "paused" && "Resuming restarts this file"].filter(Boolean).join(" · ")}
         </p>
         {bar ? (
           <div
@@ -114,7 +114,7 @@ export function QueueRow({
           <>
             {!isFirst ? (
               <IconButton
-                label="Download next"
+                label="Move to front"
                 onClick={() => void attempt("Could not reorder", () => api.moveJob(job.id, "top"))}
               >
                 <ArrowUpToLine size={16} />
@@ -141,12 +141,12 @@ export function QueueRow({
           </>
         ) : null}
         {status === "running" ? (
-          <IconButton label="Pause" onClick={() => void attempt("Could not pause", () => api.pauseJob(job.id))}>
+          <IconButton label={job.conversion ? "Pause (restarts this file)" : "Pause"} onClick={() => void attempt("Could not pause", () => api.pauseJob(job.id))}>
             <Pause size={16} />
           </IconButton>
         ) : null}
         {status === "paused" ? (
-          <IconButton label="Resume" onClick={() => void attempt("Could not resume", () => api.resumeJob(job.id))}>
+          <IconButton label={job.conversion ? "Restart conversion" : "Resume"} onClick={() => void attempt("Could not resume", () => api.resumeJob(job.id))}>
             <Play size={16} />
           </IconButton>
         ) : null}

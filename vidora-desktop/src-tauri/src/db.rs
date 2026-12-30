@@ -98,6 +98,9 @@ pub fn load_queue(conn: &Connection) -> Vec<Job> {
             job.status = JobStatus::Paused;
         }
         job.speed = None;
+        if job.conversion.is_some() {
+            job.progress = 0.0;
+        }
         job.eta = None;
         job.stage = None;
     }

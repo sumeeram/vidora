@@ -1,6 +1,6 @@
 import { ClipboardEvent, DragEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { AlertCircle, ClipboardPaste, Download, Link2, ListVideo, Search, Star } from "lucide-react";
+import { AlertCircle, ArrowRightLeft, ClipboardPaste, Download, Link2, ListVideo, Search, Star } from "lucide-react";
 import { readText } from "@tauri-apps/plugin-clipboard-manager";
 import { AdvancedOptions } from "../components/AdvancedOptions";
 import { EmptyState } from "../components/EmptyState";
@@ -202,7 +202,11 @@ export default function Home() {
       <PageHeader
         title="Download from YouTube"
         description="Paste a video, playlist or channel link. Several links at once work too."
-      />
+      >
+        <Link to="/converter" className="btn btn-sm">
+          <ArrowRightLeft size={14} /> Convert local files
+        </Link>
+      </PageHeader>
 
       <form
         className="mt-5 flex gap-2"
@@ -306,7 +310,7 @@ export default function Home() {
         history.length > 0 ? (
           <div className="mt-8">
             <div className="flex items-center justify-between">
-              <h2 className="font-display font-semibold">Recent downloads</h2>
+              <h2 className="font-display font-semibold">Recent files</h2>
               <Link to="/library" className="btn btn-ghost btn-sm">
                 See all
               </Link>
@@ -326,7 +330,7 @@ export default function Home() {
           <EmptyState
             className="mt-6"
             icon={Download}
-            title="Your downloads will appear here"
+            title="Your recent files will appear here"
             body="You can also drag a link onto this page. Only download media you have the right to save."
           />
         )

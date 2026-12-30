@@ -117,6 +117,7 @@ fn build_job(app: &AppHandle, request: EnqueueRequest) -> Result<Job, String> {
         request.title
     };
     Ok(Job {
+        conversion: None,
         id: Uuid::new_v4().to_string(),
         url: request.url,
         title,
