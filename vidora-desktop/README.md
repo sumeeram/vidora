@@ -19,7 +19,7 @@ npm run setup
 npm run tauri dev
 ```
 
-`npm run setup` downloads Windows `yt-dlp`, `ffmpeg`, and `ffprobe` into `src-tauri/binaries/`.
+`npm run setup` downloads Windows `yt-dlp`, `ffmpeg`, `ffprobe`, and `deno` into `src-tauri/binaries/`.
 
 ### Working on the UI in a browser
 
@@ -30,7 +30,7 @@ npm run tauri dev
 - Unfinished downloads are saved when the app closes and come back paused.
 - `yt-dlp.exe` starts child processes, so stopping a job must end the whole process tree (`kill_tree` in `src-tauri/src/queue.rs`).
 - A clip or second quality of the same video gets a suffix in its file name, because yt-dlp skips names that already exist.
-- YouTube extraction works best with [Deno](https://deno.com) or Node.js installed. Without either, some formats may be missing.
+- `yt-dlp` needs a JavaScript runtime to see every YouTube format, so [Deno](https://deno.com) is bundled and passed with `--js-runtimes`.
 
 ## Production build
 
@@ -79,9 +79,12 @@ To produce signed updater artifacts locally (same as CI):
 
 ```powershell
 $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content $HOME/.tauri/vidora.key -Raw
-$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""  # or your key password
-npm run tauri build -- --config src-tauri/tauri.ci.conf.json
+# Only if your key has a password:
+# $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = "your key password"
+npm run tauri build -- --ci --config src-tauri/tauri.ci.conf.json
 ```
+
+`--ci` matters for a key without a password. PowerShell drops empty environment variables, so without it the build waits forever on a hidden password prompt.
 
 ## Releases and auto-update
 

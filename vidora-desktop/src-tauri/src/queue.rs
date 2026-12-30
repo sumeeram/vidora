@@ -65,8 +65,8 @@ fn try_start(app: &AppHandle) {
         if running >= q.concurrency.max(1) {
             return;
         }
-        let next = q.jobs.iter_mut().find(|j| j.status == JobStatus::Queued);
-        if let Some(job) = next {
+        if let Some(index) = next_startable(&q.jobs) {
+            let job = &mut q.jobs[index];
             job.status = JobStatus::Running;
             job.error = None;
             job.stage = Some("Preparing".into());
@@ -86,6 +86,19 @@ fn try_start(app: &AppHandle) {
             run_job(handle, job, flags).await;
         });
     }
+}
+
+/// First waiting job whose video is not already downloading. Two jobs for one
+/// video share temporary files (cover, subtitles) and would delete each other's.
+fn next_startable(jobs: &[Job]) -> Option<usize> {
+    jobs.iter().position(|job| {
+        job.status == JobStatus::Queued
+            && !jobs.iter().any(|other| {
+                other.status == JobStatus::Running
+                    && (other.url == job.url
+                        || (job.video_id.is_some() && other.video_id == job.video_id))
+            })
+    })
 }
 
 async fn run_job(app: AppHandle, job: Job, flags: Arc<JobFlags>) {
@@ -435,4 +448,26 @@ fn kill_tree(child: CommandChild) {
             .output();
     }
     let _ = child.kill();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn job(video: &str, status: &str) -> Job {
+        serde_json::from_value(serde_json::json!({
+            "id": "x", "url": format!("https://youtu.be/{video}"), "title": "", "videoId": video,
+            "format": { "id": "720", "label": "720p", "kind": "video", "selector": "" },
+            "status": status, "progress": 0.0, "options": {}, "addedAt": ""
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn same_video_never_runs_twice_at_once() {
+        let jobs = [job("a", "running"), job("a", "queued"), job("b", "queued")];
+        assert_eq!(next_startable(&jobs), Some(2));
+        assert_eq!(next_startable(&jobs[..2]), None);
+        assert_eq!(next_startable(&[job("a", "completed"), job("a", "queued")]), Some(1));
+    }
 }

@@ -18,6 +18,19 @@ if (-not (Test-Path $ytPath) -or (Get-Item $ytPath).Length -lt 10000) {
     throw "yt-dlp download failed."
 }
 
+$denoZip = Join-Path $env:TEMP "vidora-deno.zip"
+$denoExtract = Join-Path $env:TEMP "vidora-deno"
+Write-Host "Downloading Deno..."
+& curl.exe -fL --retry 3 --retry-delay 2 "https://github.com/denoland/deno/releases/latest/download/deno-$triple.zip" -o $denoZip
+if ($LASTEXITCODE -ne 0) {
+    throw "Deno download failed."
+}
+if (Test-Path $denoExtract) {
+    Remove-Item $denoExtract -Recurse -Force
+}
+Expand-Archive -Path $denoZip -DestinationPath $denoExtract -Force
+Copy-Item (Join-Path $denoExtract "deno.exe") (Join-Path $binDir "deno-$triple.exe") -Force
+
 $zip = Join-Path $env:TEMP "vidora-ffmpeg.zip"
 $extract = Join-Path $env:TEMP "vidora-ffmpeg"
 Write-Host "Downloading ffmpeg..."

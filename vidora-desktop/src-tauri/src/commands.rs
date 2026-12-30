@@ -51,7 +51,7 @@ pub async fn fetch_info(app: AppHandle, url: String) -> Result<MediaInfo, String
     if !ytdlp::is_youtube(&url) {
         return Err("Paste a YouTube video, playlist, or channel link.".into());
     }
-    let args = ytdlp::build_info_args(&url);
+    let args = ytdlp::build_info_args(&app, &url);
     let (stdout, stderr, code) = ytdlp::run_ytdlp_collect(&app, args).await?;
     if code != 0 {
         let err = stderr

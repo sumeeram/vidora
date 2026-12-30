@@ -55,22 +55,27 @@ fn normalize_url(url: &str) -> String {
     url.to_string()
 }
 
-fn common_args() -> Vec<String> {
-    [
+fn common_args(app: &AppHandle) -> Vec<String> {
+    // YouTube extraction needs a JS runtime. Prefer the bundled Deno, then whatever is installed.
+    let deno = match resolve_sidecar(app, "deno") {
+        Ok(path) => format!("deno:{}", path.to_string_lossy()),
+        Err(_) => "deno".into(),
+    };
+    let mut args = [
         "--ignore-config",
         "--no-warnings",
         "--no-color",
         // Without this, non-Latin file names are garbled when output is piped.
         "--encoding",
         "utf-8",
-        // YouTube extraction needs a JS runtime; use whichever is installed.
-        "--js-runtimes",
-        "deno",
         "--js-runtimes",
         "node",
+        "--js-runtimes",
     ]
     .map(String::from)
-    .to_vec()
+    .to_vec();
+    args.push(deno);
+    args
 }
 
 pub fn sidecar_command(
@@ -123,8 +128,8 @@ pub fn ffmpeg_location(app: &AppHandle) -> Result<PathBuf, String> {
         .unwrap_or(ffmpeg))
 }
 
-pub fn build_info_args(url: &str) -> Vec<String> {
-    let mut args = common_args();
+pub fn build_info_args(app: &AppHandle, url: &str) -> Vec<String> {
+    let mut args = common_args(app);
     args.extend(["-J".into(), "--socket-timeout".into(), "30".into()]);
     if looks_like_playlist(url) {
         args.push("--yes-playlist".into());
@@ -149,7 +154,7 @@ pub fn build_download_args(app: &AppHandle, job: &Job) -> Result<Vec<String>, St
     };
     let output = format!("{output_dir}/{template}");
 
-    let mut args = common_args();
+    let mut args = common_args(app);
     args.extend([
         "--newline".into(),
         "--no-quiet".into(),
