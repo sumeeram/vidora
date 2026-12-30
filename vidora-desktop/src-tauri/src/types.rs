@@ -20,6 +20,9 @@ pub struct FormatSpec {
     pub selector: String,
     #[serde(default)]
     pub audio_ext: Option<String>,
+    /// Container of an exact stream picked by the user (`kind == "custom"`).
+    #[serde(default)]
+    pub ext: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,12 +43,17 @@ pub struct JobOptions {
     #[serde(default)]
     pub auto_subs: bool,
     #[serde(default)]
+    pub sub_langs: String,
+    #[serde(default)]
     pub embed_chapters: bool,
     #[serde(default)]
     pub embed_thumbnail: bool,
     #[serde(default = "default_true")]
     pub no_playlist: bool,
 }
+
+pub const DEFAULT_TEMPLATE: &str = "%(title)s [%(id)s].%(ext)s";
+pub const DEFAULT_SUB_LANGS: &str = "en";
 
 fn default_true() -> bool {
     true
@@ -55,12 +63,13 @@ impl Default for JobOptions {
     fn default() -> Self {
         Self {
             output_dir: String::new(),
-            filename_template: "%(title)s [%(id)s].%(ext)s".into(),
+            filename_template: DEFAULT_TEMPLATE.into(),
             rate_limit: String::new(),
             trim_start: String::new(),
             trim_end: String::new(),
             subtitles: false,
             auto_subs: false,
+            sub_langs: DEFAULT_SUB_LANGS.into(),
             embed_chapters: true,
             embed_thumbnail: true,
             no_playlist: true,
@@ -83,6 +92,9 @@ pub struct Job {
     pub format: FormatSpec,
     pub status: JobStatus,
     pub progress: f64,
+    /// Human-readable step while running, e.g. "Merging".
+    #[serde(default)]
+    pub stage: Option<String>,
     #[serde(default)]
     pub speed: Option<String>,
     #[serde(default)]
@@ -162,7 +174,7 @@ pub struct MediaInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub output_dir: String,
     pub concurrency: u32,
@@ -175,6 +187,16 @@ pub struct Settings {
     pub embed_thumbnail: bool,
     pub write_subs: bool,
     pub write_auto_subs: bool,
+    pub sub_langs: String,
+    pub default_format: String,
+    pub notify: bool,
+}
+
+// Missing keys fall back to these, so settings saved by older versions still load.
+impl Default for Settings {
+    fn default() -> Self {
+        Self::with_output_dir(String::new())
+    }
 }
 
 impl Settings {
@@ -183,7 +205,7 @@ impl Settings {
             output_dir,
             concurrency: 2,
             rate_limit: String::new(),
-            filename_template: "%(title)s [%(id)s].%(ext)s".into(),
+            filename_template: DEFAULT_TEMPLATE.into(),
             theme: "vidora-dark".into(),
             clipboard_watch: true,
             clipboard_unfocused: false,
@@ -191,6 +213,9 @@ impl Settings {
             embed_thumbnail: true,
             write_subs: false,
             write_auto_subs: false,
+            sub_langs: DEFAULT_SUB_LANGS.into(),
+            default_format: "720".into(),
+            notify: true,
         }
     }
 }
@@ -212,6 +237,9 @@ pub struct HistoryItem {
     #[serde(default)]
     pub filepath: Option<String>,
     pub created_at: String,
+    /// Size on disk; `None` when the file was moved or deleted. Not stored.
+    #[serde(default)]
+    pub filesize: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

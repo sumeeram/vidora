@@ -1,61 +1,77 @@
 import { AnimatePresence, motion } from "motion/react";
+import { CircleAlert, CircleCheck, Info, X } from "lucide-react";
 import { useEffect } from "react";
 import { useApp } from "../store/app";
 import { springs } from "../motion/tokens";
+import type { Toast } from "../types";
+
+const ICONS = {
+  info: { icon: Info, className: "text-primary" },
+  success: { icon: CircleCheck, className: "text-success" },
+  error: { icon: CircleAlert, className: "text-error" },
+};
 
 export function ToastHost() {
   const toasts = useApp((s) => s.toasts);
-  const dismiss = useApp((s) => s.dismissToast);
-
-  useEffect(() => {
-    if (!toasts.length) return;
-    const timers = toasts
-      .filter((toast) => !toast.actionLabel)
-      .map((toast) => window.setTimeout(() => dismiss(toast.id), 5600));
-    return () => timers.forEach((id) => window.clearTimeout(id));
-  }, [toasts, dismiss]);
-
   return (
-    <div className="toast toast-end z-50">
+    <div
+      className="pointer-events-none fixed right-5 bottom-5 z-50 flex w-88 flex-col gap-2"
+      role="status"
+      aria-live="polite"
+    >
       <AnimatePresence>
         {toasts.map((toast) => (
-          <motion.div
-            key={toast.id}
-            initial={{ opacity: 0, y: 12, scale: 0.98 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 8, scale: 0.98 }}
-            transition={springs.snappy}
-            className="alert glass shadow-lg max-w-sm"
-          >
-            <div>
-              <p className="font-display text-sm">{toast.title}</p>
-              {toast.body ? (
-                <p className="text-caption opacity-70 truncate max-w-[240px]">
-                  {toast.body}
-                </p>
-              ) : null}
-            </div>
-            {toast.actionLabel ? (
-              <button
-                className="btn btn-primary btn-xs"
-                onClick={() => {
-                  toast.onAction?.();
-                  dismiss(toast.id);
-                }}
-              >
-                {toast.actionLabel}
-              </button>
-            ) : (
-              <button
-                className="btn btn-ghost btn-xs"
-                onClick={() => dismiss(toast.id)}
-              >
-                Close
-              </button>
-            )}
-          </motion.div>
+          <ToastCard key={toast.id} toast={toast} />
         ))}
       </AnimatePresence>
     </div>
+  );
+}
+
+function ToastCard({ toast }: { toast: Toast }) {
+  const dismiss = useApp((s) => s.dismissToast);
+  const { icon: Icon, className } = ICONS[toast.tone ?? "info"];
+
+  // Each toast owns its timer, so a new one never extends the others.
+  useEffect(() => {
+    const id = window.setTimeout(() => dismiss(toast.id), toast.actionLabel ? 12_000 : 5_000);
+    return () => window.clearTimeout(id);
+  }, [toast.id, toast.actionLabel, dismiss]);
+
+  return (
+    <motion.div
+      layout
+      initial={{ opacity: 0, y: 12 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, y: 8 }}
+      transition={springs.snappy}
+      className="surface pointer-events-auto flex items-start gap-3 p-3 shadow-xl"
+    >
+      <Icon size={18} className={`mt-0.5 shrink-0 ${className}`} aria-hidden />
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-semibold">{toast.title}</p>
+        {toast.body ? (
+          <p className="mt-0.5 line-clamp-2 text-xs break-words text-muted">{toast.body}</p>
+        ) : null}
+        {toast.actionLabel ? (
+          <button
+            className="btn btn-primary btn-xs mt-2"
+            onClick={() => {
+              toast.onAction?.();
+              dismiss(toast.id);
+            }}
+          >
+            {toast.actionLabel}
+          </button>
+        ) : null}
+      </div>
+      <button
+        className="btn btn-ghost btn-xs btn-square"
+        aria-label="Dismiss"
+        onClick={() => dismiss(toast.id)}
+      >
+        <X size={14} />
+      </button>
+    </motion.div>
   );
 }

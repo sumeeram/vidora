@@ -18,7 +18,7 @@ export function IconButton({
     <div className={clsx("tooltip tooltip-top shrink-0", className)} data-tip={label}>
       <button
         type="button"
-        className="btn btn-ghost btn-sm btn-circle"
+        className="btn btn-ghost btn-sm btn-square"
         aria-label={label}
         disabled={disabled}
         onClick={onClick}

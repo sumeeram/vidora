@@ -1,5 +1,6 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { api } from "./api";
 import { check, type DownloadEvent, type Update } from "@tauri-apps/plugin-updater";
 
 export type { Update };
@@ -27,6 +28,9 @@ export async function installAppUpdate(
   update: Update,
   onProgress?: (progress: UpdateProgress) => void,
 ): Promise<void> {
+  // The installer closes the app, so park running downloads first.
+  await api.pauseAll();
+
   let downloaded = 0;
   let contentLength: number | null = null;
 

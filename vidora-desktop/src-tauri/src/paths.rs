@@ -55,9 +55,15 @@ pub fn resolve_sidecar(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
         }
     }
 
-    Err(format!(
-        "Could not find {name}. Run npm run setup to download yt-dlp and ffmpeg."
-    ))
+    Err(format!("Could not find {name}. {}", missing_engine_hint()))
+}
+
+pub fn missing_engine_hint() -> &'static str {
+    if cfg!(debug_assertions) {
+        "Run npm run setup to download yt-dlp and ffmpeg."
+    } else {
+        "Download engine files are missing. Reinstall Vidora to restore them."
+    }
 }
 
 pub fn default_output_dir(app: &AppHandle) -> PathBuf {

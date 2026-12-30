@@ -9,8 +9,8 @@ import { springs } from "../motion/tokens";
 type ThemeName = "vidora-dark" | "vidora-light";
 
 const THEME_COLOR: Record<ThemeName, string> = {
-  "vidora-dark": "#0e2024",
-  "vidora-light": "#e7f4f1",
+  "vidora-dark": "#0b1214",
+  "vidora-light": "#eff5f5",
 };
 
 function applyTheme(theme: ThemeName) {
@@ -94,6 +94,9 @@ export function Navbar() {
           <a href="#how" className="nav-link">
             How it works
           </a>
+          <a href="#faq" className="nav-link">
+            Questions
+          </a>
         </div>
         <div className="relative flex items-center gap-1.5 sm:gap-2" ref={menuRef}>
           <motion.button
@@ -125,6 +128,15 @@ export function Navbar() {
                   onClick={closeMenu}
                 >
                   How it works
+                </a>
+              </li>
+              <li>
+                <a
+                  href="#faq"
+                  className="nav-link block rounded-xl px-3 py-2"
+                  onClick={closeMenu}
+                >
+                  Questions
                 </a>
               </li>
             </ul>

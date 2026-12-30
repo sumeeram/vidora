@@ -17,6 +17,13 @@ pub struct AppState {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Must be first: a second launch focuses the running window instead.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
@@ -35,6 +42,7 @@ pub fn run() {
             });
             let mut queue_state = queue::QueueState::default();
             queue_state.concurrency = settings.concurrency.clamp(1, 4);
+            queue_state.jobs = db::load_queue(&conn);
             app.manage(AppState {
                 db: Mutex::new(conn),
                 queue: Mutex::new(queue_state),
@@ -54,17 +62,27 @@ pub fn run() {
             commands::resume_job,
             commands::cancel_job,
             commands::retry_job,
-            commands::reorder_queue,
+            commands::move_job,
+            commands::pause_all,
+            commands::resume_all,
+            commands::remove_jobs,
             commands::get_history,
             commands::clear_history,
+            commands::delete_history,
             commands::get_favorites,
             commands::toggle_favorite,
             commands::is_favorite,
+            commands::engine_version,
             commands::update_ytdlp,
             commands::reveal_path,
             commands::open_path,
             commands::default_folder
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Vidora");
+        .build(tauri::generate_context!())
+        .expect("error while running Vidora")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                queue::shutdown(app);
+            }
+        });
 }

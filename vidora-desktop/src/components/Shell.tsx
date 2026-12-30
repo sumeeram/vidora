@@ -1,22 +1,13 @@
 import { NavLink, Outlet } from "react-router-dom";
-import { motion } from "motion/react";
-import {
-  House,
-  Library,
-  ListVideo,
-  Moon,
-  Settings,
-  Star,
-  Sun,
-} from "lucide-react";
+import { MotionConfig } from "motion/react";
+import clsx from "clsx";
+import { House, Library, ListVideo, Settings, Star } from "lucide-react";
 import { BrandMark } from "./BrandMark";
 import { ToastHost } from "./ToastHost";
-import { useTheme } from "../store/theme";
 import { useApp } from "../store/app";
 import { useAppBootstrap } from "../hooks/useAppBootstrap";
 import { useClipboardWatch } from "../hooks/useClipboardWatch";
-import { springs } from "../motion/tokens";
-import { api } from "../lib/api";
+import { useShortcuts } from "../hooks/useShortcuts";
 
 const links = [
   { to: "/", label: "Home", icon: House },
@@ -29,68 +20,74 @@ const links = [
 export function Shell() {
   useAppBootstrap();
   useClipboardWatch();
-  const theme = useTheme((s) => s.theme);
-  const toggle = useTheme((s) => s.toggle);
+  useShortcuts();
   const queue = useApp((s) => s.queue);
-  const activeCount = queue.filter((j) => j.status === "queued" || j.status === "running").length;
+  const sidecar = useApp((s) => s.sidecar);
+  const running = queue.filter((job) => job.status === "running");
+  const pending = running.length + queue.filter((job) => job.status === "queued").length;
+  const progress = running.length
+    ? running.reduce((sum, job) => sum + job.progress, 0) / running.length
+    : 0;
 
   return (
-    <div className="ambient-root h-full">
+    <MotionConfig reducedMotion="user">
       <div className="flex h-full">
-        <aside className="w-[220px] shrink-0 p-4 flex flex-col">
-          <div className="flex items-center gap-3 px-2 py-3">
-            <BrandMark size={32} />
-            <span className="font-display text-lg tracking-tight">Vidora</span>
+        <aside className="flex w-56 shrink-0 flex-col border-r border-base-content/12 bg-base-100 p-3">
+          <div className="flex items-center gap-3 px-3 py-3">
+            <BrandMark size={28} />
+            <span className="font-display text-lg font-semibold tracking-tight">Vidora</span>
           </div>
-          <nav className="mt-6 flex flex-col gap-1">
-            {links.map((link) => (
+          <nav className="mt-4 flex flex-col gap-1" aria-label="Main">
+            {links.map((link, index) => (
               <NavLink
                 key={link.to}
                 to={link.to}
                 end={link.to === "/"}
+                title={`${link.label} (Ctrl+${index + 1})`}
                 className={({ isActive }) =>
-                  `flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition-colors ${
-                    isActive ? "bg-primary/15 text-primary" : "hover:bg-base-100/40"
-                  }`
+                  clsx(
+                    "flex h-10 items-center gap-3 rounded-lg px-3 text-sm font-semibold transition-colors",
+                    isActive ? "bg-primary/15 text-primary" : "text-muted hover:bg-base-200 hover:text-base-content",
+                  )
                 }
               >
-                <link.icon size={18} />
+                <link.icon size={18} aria-hidden />
                 <span>{link.label}</span>
-                {link.to === "/queue" && activeCount > 0 ? (
-                  <span className="badge badge-primary badge-sm ml-auto">{activeCount}</span>
+                {link.to === "/queue" && pending > 0 ? (
+                  <span className="ml-auto text-xs tabular-nums">{pending}</span>
                 ) : null}
               </NavLink>
             ))}
           </nav>
-          <div className="mt-auto px-1">
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.97 }}
-              transition={springs.snappy}
-              className="btn btn-ghost w-full justify-start gap-3 rounded-xl"
-              onClick={() => {
-                toggle();
-                const next = useTheme.getState().theme;
-                void api
-                  .saveSettings({ ...useApp.getState().settings, theme: next })
-                  .then((saved) => {
-                    useApp.getState().setSettings(saved);
-                  })
-                  .catch(() => {
-                    // Theme still applies locally if settings cannot be persisted.
-                  });
-              }}
-            >
-              {theme === "vidora-dark" ? <Sun size={18} /> : <Moon size={18} />}
-              {theme === "vidora-dark" ? "Light" : "Dark"}
-            </motion.button>
+          <div className="mt-auto px-3 pb-2 text-xs text-muted">
+            {running.length > 0 ? (
+              <NavLink to="/queue" className="block hover:text-base-content">
+                <span className="flex justify-between tabular-nums">
+                  <span>{running.length} downloading</span>
+                  <span>{Math.round(progress)}%</span>
+                </span>
+                <span className="mt-2 block h-1 overflow-hidden rounded-full bg-base-300">
+                  <span className="block h-full rounded-full bg-primary" style={{ width: `${progress}%` }} />
+                </span>
+              </NavLink>
+            ) : sidecar ? (
+              <span className="flex items-center gap-2">
+                <span
+                  className={clsx("size-2 rounded-full", sidecar.ready ? "bg-success" : "bg-warning")}
+                  aria-hidden
+                />
+                {sidecar.ready ? "Ready to download" : "Engine missing"}
+              </span>
+            ) : null}
           </div>
         </aside>
-        <main className="relative min-w-0 flex-1 overflow-y-auto px-8 py-7">
-          <Outlet />
+        <main className="min-w-0 flex-1 overflow-y-auto px-8 py-6 [scrollbar-gutter:stable]">
+          <div className="mx-auto max-w-5xl">
+            <Outlet />
+          </div>
         </main>
+        <ToastHost />
       </div>
-      <ToastHost />
-    </div>
+    </MotionConfig>
   );
 }

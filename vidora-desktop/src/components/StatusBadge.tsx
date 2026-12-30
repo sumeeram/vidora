@@ -1,8 +1,8 @@
 import clsx from "clsx";
-import type { JobStatus } from "../types";
+import type { Job, JobStatus } from "../types";
 
 const LABELS: Record<JobStatus, string> = {
-  queued: "Queued",
+  queued: "Waiting",
   running: "Downloading",
   paused: "Paused",
   completed: "Done",
@@ -10,19 +10,21 @@ const LABELS: Record<JobStatus, string> = {
   cancelled: "Cancelled",
 };
 
-const STYLES: Record<JobStatus, string> = {
-  queued: "badge-ghost",
-  running: "badge-primary",
-  paused: "badge-warning",
-  completed: "badge-success",
-  failed: "badge-error",
-  cancelled: "badge-neutral",
+const TONES: Record<JobStatus, string> = {
+  queued: "text-muted",
+  running: "text-primary",
+  paused: "text-warning",
+  completed: "text-success",
+  failed: "text-error",
+  cancelled: "text-muted",
 };
 
-export function StatusBadge({ status }: { status: JobStatus }) {
+export function StatusBadge({ job }: { job: Pick<Job, "status" | "stage"> }) {
+  const label = job.status === "running" && job.stage ? job.stage : LABELS[job.status];
   return (
-    <span className={clsx("badge badge-sm font-medium capitalize", STYLES[status])}>
-      {LABELS[status]}
+    <span className={clsx("inline-flex items-center gap-1.5 font-semibold", TONES[job.status])}>
+      <span className="size-1.5 rounded-full bg-current" aria-hidden />
+      {label}
     </span>
   );
 }

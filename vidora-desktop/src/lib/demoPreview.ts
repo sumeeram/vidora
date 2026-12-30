@@ -4,7 +4,7 @@ import { useApp } from "../store/app";
 export function shouldLoadBrowserDemo() {
   if (typeof window === "undefined") return false;
   if ("__TAURI_INTERNALS__" in window) return false;
-  return new URLSearchParams(window.location.search).get("demo") === "1";
+  return new URLSearchParams(window.location.search).has("demo");
 }
 
 export function applyBrowserDemo() {
@@ -24,6 +24,7 @@ export function applyBrowserDemo() {
       videoId: "running",
       format: FORMAT_PRESETS[5],
       status: "running",
+      stage: "Downloading",
       progress: 42,
       speed: "4.2MiB/s",
       eta: "00:12",
@@ -113,6 +114,7 @@ export function applyBrowserDemo() {
       formatLabel: "1080p",
       filepath: "C:\\Users\\Demo\\Videos\\Vidora\\coastal.mp4",
       createdAt: new Date().toISOString(),
+      filesize: 184_000_000,
     },
     {
       id: "h2",
@@ -124,6 +126,7 @@ export function applyBrowserDemo() {
       formatLabel: "MP3",
       filepath: "C:\\Users\\Demo\\Videos\\Vidora\\rain.mp3",
       createdAt: new Date(Date.now() - 10 * 86_400_000).toISOString(),
+      filesize: 7_400_000,
     },
     {
       id: "h3",
@@ -165,4 +168,29 @@ export function applyBrowserDemo() {
   state.setQueue(queue);
   state.setHistory(history);
   state.setFavorites(favorites);
+
+  // ?demo=preview also shows a loaded video on Home.
+  if (new URLSearchParams(window.location.search).get("demo") === "preview") {
+    const url = "https://www.youtube.com/watch?v=demo&list=PLdemo";
+    const video = (id: string, height: number, filesize: number) => ({
+      id, label: `MP4 ${height}p 30fps video-only`, ext: "mp4", height, fps: 30,
+      hasVideo: true, hasAudio: false, filesize,
+    });
+    state.setPreview(url, {
+      kind: "video",
+      id: "demo",
+      title: "Coastal hike — golden hour, full walk with field recordings",
+      url,
+      thumbnail: null,
+      duration: 1284,
+      channel: "Trail Cam",
+      formats: [
+        video("137", 1080, 210_000_000),
+        video("136", 720, 96_000_000),
+        video("134", 360, 31_000_000),
+        { id: "140", label: "M4A audio medium", ext: "m4a", hasVideo: false, hasAudio: true, filesize: 20_000_000 },
+      ],
+      entries: [],
+    });
+  }
 }

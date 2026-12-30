@@ -1,103 +1,81 @@
-import { FolderOpen, Play, Star } from "lucide-react";
-import { motion } from "motion/react";
+import { FolderOpen, Link2, Play, RotateCcw, Star, Trash2 } from "lucide-react";
+import clsx from "clsx";
 import { api } from "../lib/api";
-import { formatDate } from "../lib/format";
-import { springs } from "../motion/tokens";
-import { useApp } from "../store/app";
+import { attempt, copyLink, toggleFavorite } from "../lib/actions";
+import { formatBytes, formatDate } from "../lib/format";
+import type { HistoryItem } from "../types";
 import { IconButton } from "./IconButton";
+import { Thumb } from "./Thumb";
+
+const AUDIO_LABELS = ["MP3", "M4A", "Opus"];
 
 export function MediaRow({
-  title,
-  channel,
-  thumbnail,
-  meta,
-  url,
-  filepath,
-  createdAt,
-  onUse,
-  onFavorite,
+  item,
   favorited,
+  onAgain,
+  onDelete,
 }: {
-  title: string;
-  channel?: string | null;
-  thumbnail?: string | null;
-  meta?: string | null;
-  url: string;
-  filepath?: string | null;
-  createdAt?: string | null;
-  onUse?: () => void;
-  onFavorite?: () => void;
-  favorited?: boolean;
+  item: HistoryItem;
+  favorited: boolean;
+  onAgain: () => void;
+  onDelete?: () => void;
 }) {
-  const pushToast = useApp((s) => s.pushToast);
-
-  async function openFile() {
-    if (!filepath) return;
-    try {
-      await api.openPath(filepath);
-    } catch (err) {
-      pushToast({ title: "Could not open file", body: String(err) });
-    }
-  }
-
-  async function revealFile() {
-    if (!filepath) return;
-    try {
-      await api.revealPath(filepath);
-    } catch (err) {
-      pushToast({ title: "Could not reveal in Explorer", body: String(err) });
-    }
-  }
+  const missing = item.filesize == null;
+  const path = item.filepath;
+  const openFile = () => void attempt("Could not open file", () => api.openPath(path!));
 
   return (
-    <motion.article
-      layout
-      initial={{ opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={springs.soft}
-      className="glass rounded-box grid grid-cols-[72px_1fr_auto] items-center gap-3 p-2.5"
-    >
+    <article className="surface grid grid-cols-[7rem_minmax(0,1fr)_auto] items-center gap-4 p-3">
       <button
         type="button"
-        className="h-14 w-[72px] overflow-hidden rounded-xl bg-base-300"
-        onClick={onUse ?? (filepath ? () => void openFile() : undefined)}
-        disabled={!onUse && !filepath}
+        className={clsx("rounded-lg", missing ? "opacity-50" : "cursor-pointer")}
+        aria-label={`Open ${item.title}`}
+        onClick={openFile}
+        disabled={missing}
       >
-        {thumbnail ? (
-          <img
-            src={thumbnail}
-            alt=""
-            loading="lazy"
-            className="h-full w-full object-cover thumb-treatment"
-          />
-        ) : (
-          <div className="h-full w-full ambient-root" />
-        )}
+        <Thumb src={item.thumbnail} audio={AUDIO_LABELS.includes(item.formatLabel ?? "")} className="w-full" />
       </button>
       <div className="min-w-0">
-        <h3 className="font-display text-sm leading-tight truncate">{title}</h3>
-        <p className="text-caption truncate opacity-60">{channel || url}</p>
-        <p className="mt-0.5 text-[11px] opacity-45">
-          {[meta, createdAt ? formatDate(createdAt) : null].filter(Boolean).join(" · ")}
+        <h2 className="truncate text-sm font-semibold" title={item.title}>
+          {item.title}
+        </h2>
+        <p className="mt-0.5 truncate text-xs text-muted">{item.channel || item.url}</p>
+        <p className="mt-1 text-xs text-muted tabular-nums">
+          {[item.formatLabel, formatBytes(item.filesize), formatDate(item.createdAt)]
+            .filter(Boolean)
+            .join(" · ")}
+          {missing ? <span className="text-warning"> · File moved or deleted</span> : null}
         </p>
       </div>
       <div className="flex shrink-0 items-center">
-        {onFavorite ? (
-          <IconButton label={favorited ? "Remove favorite" : "Add favorite"} onClick={onFavorite}>
-            <Star size={14} className={favorited ? "fill-primary text-primary" : ""} />
+        <IconButton
+          label={favorited ? "Remove favorite" : "Add favorite"}
+          onClick={() => void toggleFavorite(item)}
+        >
+          <Star size={16} className={favorited ? "fill-primary text-primary" : ""} />
+        </IconButton>
+        <IconButton label="Copy link" onClick={() => void copyLink(item.url)}>
+          <Link2 size={16} />
+        </IconButton>
+        <IconButton label="Download again" onClick={onAgain}>
+          <RotateCcw size={16} />
+        </IconButton>
+        <IconButton label="Open file" disabled={missing} onClick={openFile}>
+          <Play size={16} />
+        </IconButton>
+        <IconButton
+          label="Show in folder"
+          disabled={missing}
+          onClick={() => void attempt("Could not show the file", () => api.revealPath(path!))}
+        >
+          <FolderOpen size={16} />
+        </IconButton>
+        {onDelete ? (
+          <IconButton label="Remove" onClick={onDelete}>
+            <Trash2 size={16} />
           </IconButton>
         ) : null}
-        {filepath ? (
-          <>
-            <IconButton label="Open file" onClick={() => void openFile()}>
-              <Play size={14} />
-            </IconButton>
-            <IconButton label="Reveal in Explorer" onClick={() => void revealFile()}>
-              <FolderOpen size={14} />
-            </IconButton>
-          </>
-        ) : null}
       </div>
-    </motion.article>
+    </article>
   );
 }

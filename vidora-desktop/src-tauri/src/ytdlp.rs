@@ -1,5 +1,5 @@
 use crate::paths::resolve_sidecar;
-use crate::types::{FormatInfo, Job, MediaInfo, PlaylistEntry};
+use crate::types::{FormatInfo, Job, MediaInfo, PlaylistEntry, DEFAULT_SUB_LANGS, DEFAULT_TEMPLATE};
 use regex::Regex;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -8,21 +8,69 @@ use tauri::AppHandle;
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 
-pub fn looks_like_playlist(url: &str) -> bool {
-    let u = url.to_lowercase();
-    u.contains("/playlist")
-        || u.contains("/channel/")
-        || u.contains("/c/")
-        || u.contains("/user/")
-        || (u.contains("youtube.com/") && u.contains("/@"))
-        || u.contains("/videos")
-        || u.contains("/streams")
-        || u.contains("/releases")
+/// Splits a link into lowercase host and case-preserved path (query removed).
+fn split_url(url: &str) -> Option<(String, String)> {
+    let rest = url
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://");
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host = rest[..end].to_lowercase();
+    if host.is_empty() || host.contains('@') {
+        return None;
+    }
+    let path = rest[end..].split(['?', '#']).next().unwrap_or("");
+    Some((host, path.trim_end_matches('/').to_string()))
 }
 
 pub fn is_youtube(url: &str) -> bool {
-    let u = url.to_lowercase();
-    u.contains("youtube.com") || u.contains("youtu.be") || u.contains("youtube-nocookie.com")
+    let Some((host, _)) = split_url(url) else {
+        return false;
+    };
+    ["youtube.com", "youtu.be", "youtube-nocookie.com"]
+        .iter()
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+}
+
+fn is_channel(path: &str) -> bool {
+    path.starts_with("/@")
+        || path.starts_with("/channel/")
+        || path.starts_with("/c/")
+        || path.starts_with("/user/")
+}
+
+pub fn looks_like_playlist(url: &str) -> bool {
+    split_url(url).is_some_and(|(_, path)| path == "/playlist" || is_channel(&path))
+}
+
+/// A bare channel link lists its tabs rather than its videos, so point it at Videos.
+fn normalize_url(url: &str) -> String {
+    if let Some((host, path)) = split_url(url) {
+        let depth = path.split('/').filter(|s| !s.is_empty()).count();
+        let bare = if path.starts_with("/@") { 1 } else { 2 };
+        if is_channel(&path) && depth == bare {
+            return format!("https://{host}{path}/videos");
+        }
+    }
+    url.to_string()
+}
+
+fn common_args() -> Vec<String> {
+    [
+        "--ignore-config",
+        "--no-warnings",
+        "--no-color",
+        // Without this, non-Latin file names are garbled when output is piped.
+        "--encoding",
+        "utf-8",
+        // YouTube extraction needs a JS runtime; use whichever is installed.
+        "--js-runtimes",
+        "deno",
+        "--js-runtimes",
+        "node",
+    ]
+    .map(String::from)
+    .to_vec()
 }
 
 pub fn sidecar_command(
@@ -76,13 +124,8 @@ pub fn ffmpeg_location(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 pub fn build_info_args(url: &str) -> Vec<String> {
-    let mut args = vec![
-        "-J".into(),
-        "--no-warnings".into(),
-        "--no-color".into(),
-        "--socket-timeout".into(),
-        "30".into(),
-    ];
+    let mut args = common_args();
+    args.extend(["-J".into(), "--socket-timeout".into(), "30".into()]);
     if looks_like_playlist(url) {
         args.push("--yes-playlist".into());
         args.push("--flat-playlist".into());
@@ -92,7 +135,7 @@ pub fn build_info_args(url: &str) -> Vec<String> {
         args.push("--no-playlist".into());
     }
     args.push("--".into());
-    args.push(url.to_string());
+    args.push(normalize_url(url));
     args
 }
 
@@ -100,16 +143,20 @@ pub fn build_download_args(app: &AppHandle, job: &Job) -> Result<Vec<String>, St
     let ffmpeg = ffmpeg_location(app)?;
     let output_dir = job.options.output_dir.replace('\\', "/").trim_end_matches('/').to_string();
     let template = if job.options.filename_template.trim().is_empty() {
-        "%(title)s [%(id)s].%(ext)s".to_string()
+        DEFAULT_TEMPLATE.to_string()
     } else {
         job.options.filename_template.clone()
     };
     let output = format!("{output_dir}/{template}");
 
-    let mut args = vec![
+    let mut args = common_args();
+    args.extend([
         "--newline".into(),
-        "--no-warnings".into(),
-        "--no-color".into(),
+        "--no-quiet".into(),
+        "--print".into(),
+        format!("after_move:{FILE_TAG}%(filepath)s"),
+        "--progress-template".into(),
+        format!("download:{PROGRESS_TAG}%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s"),
         "--windows-filenames".into(),
         "--no-mtime".into(),
         "--progress".into(),
@@ -119,7 +166,7 @@ pub fn build_download_args(app: &AppHandle, job: &Job) -> Result<Vec<String>, St
         ffmpeg.to_string_lossy().to_string(),
         "-o".into(),
         output,
-    ];
+    ]);
 
     match job.format.kind.as_str() {
         "audio" => {
@@ -137,7 +184,12 @@ pub fn build_download_args(app: &AppHandle, job: &Job) -> Result<Vec<String>, St
             ]);
         }
         "custom" => {
-            args.extend(["-f".into(), job.format.selector.clone()]);
+            args.extend([
+                "-f".into(),
+                job.format.selector.clone(),
+                "--merge-output-format".into(),
+                "mp4/mkv".into(),
+            ]);
         }
         _ => {
             let selector = if job.format.selector.trim().is_empty() {
@@ -158,28 +210,29 @@ pub fn build_download_args(app: &AppHandle, job: &Job) -> Result<Vec<String>, St
         args.extend(["--limit-rate".into(), job.options.rate_limit.trim().to_string()]);
     }
 
-    if job.options.subtitles {
-        args.extend([
-            "--write-subs".into(),
-            "--embed-subs".into(),
-            "--sub-langs".into(),
-            "en.*,en".into(),
-        ]);
-    }
-    if job.options.auto_subs {
-        args.push("--write-auto-subs".into());
-        if !job.options.subtitles {
-            args.extend([
-                "--embed-subs".into(),
-                "--sub-langs".into(),
-                "en.*,en".into(),
-            ]);
+    if job.options.subtitles || job.options.auto_subs {
+        let langs = job.options.sub_langs.trim();
+        let langs = if langs.is_empty() { DEFAULT_SUB_LANGS } else { langs };
+        args.extend(["--sub-langs".into(), langs.to_string()]);
+        if job.options.subtitles {
+            args.push("--write-subs".into());
+        }
+        if job.options.auto_subs {
+            args.push("--write-auto-subs".into());
+        }
+        // Audio files have nowhere to put subtitles; they stay as separate files.
+        if job.format.kind != "audio" {
+            args.push("--embed-subs".into());
         }
     }
     if job.options.embed_chapters {
         args.push("--embed-chapters".into());
     }
-    if job.options.embed_thumbnail {
+    // WebM cannot hold cover art; asking for it would fail the whole job.
+    let plain_webm = job.format.kind == "custom"
+        && job.format.ext.as_deref() == Some("webm")
+        && !job.format.selector.contains('+');
+    if job.options.embed_thumbnail && !plain_webm {
         args.extend([
             "--embed-thumbnail".into(),
             "--convert-thumbnails".into(),
@@ -225,7 +278,8 @@ pub fn parse_media_info(raw: &str, fallback_url: &str) -> Result<MediaInfo, Stri
                 arr.iter()
                     .filter_map(|entry| {
                         let id = entry.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                        if id.is_empty() {
+                        // Channel tabs and nested playlists are not downloadable videos.
+                        if id.len() != 11 {
                             return None;
                         }
                         let title = entry
@@ -379,33 +433,126 @@ fn slim_formats(value: &Value) -> Vec<FormatInfo> {
     out
 }
 
-pub fn parse_progress(line: &str) -> Option<(f64, Option<String>, Option<String>)> {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| {
-        Regex::new(r"\[download\]\s+(\d+(?:\.\d+)?)%.*?at\s+(\S+)\s+ETA\s+(\S+)").expect("progress regex")
-    });
-    re.captures(line).map(|caps| {
-        let percent = caps.get(1).and_then(|m| m.as_str().parse().ok()).unwrap_or(0.0);
-        let speed = caps.get(2).map(|m| m.as_str().to_string());
-        let eta = caps.get(3).map(|m| m.as_str().to_string());
-        (percent, speed, eta)
-    })
+const PROGRESS_TAG: &str = "VIDORA_DL:";
+const FILE_TAG: &str = "VIDORA_FILE:";
+
+/// Follows yt-dlp output and turns it into one overall progress value.
+/// Video and audio usually arrive as two streams that each run 0-100%.
+#[derive(Default)]
+pub struct OutputTracker {
+    pub percent: f64,
+    pub speed: Option<String>,
+    pub eta: Option<String>,
+    pub stage: Option<String>,
+    pub output_path: Option<String>,
+    pub error: Option<String>,
+    streams: usize,
+    current: usize,
+    side_file: bool,
 }
 
-pub fn parse_destination(line: &str) -> Option<String> {
-    if let Some(rest) = line.strip_prefix("[download] Destination: ") {
-        return Some(rest.trim().to_string());
-    }
-    if let Some(rest) = line.strip_prefix("[ExtractAudio] Destination: ") {
-        return Some(rest.trim().to_string());
-    }
-    if let Some(idx) = line.find("Merging formats into \"") {
-        let rest = &line[idx + "Merging formats into \"".len()..];
-        if let Some(end) = rest.rfind('"') {
-            return Some(rest[..end].to_string());
+impl OutputTracker {
+    /// Returns true when something other than plain progress changed.
+    pub fn line(&mut self, line: &str) -> bool {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix(PROGRESS_TAG) {
+            self.progress(rest);
+            return false;
         }
+        if let Some(path) = line.strip_prefix(FILE_TAG) {
+            self.output_path = Some(path.to_string());
+            return true;
+        }
+        if line.contains("ERROR:") {
+            self.error = Some(friendly_error(line));
+            return true;
+        }
+        if let Some((_, ids)) = line.split_once("format(s): ") {
+            self.streams = ids.split('+').count();
+            return false;
+        }
+        let already = line
+            .strip_prefix("[download] ")
+            .and_then(|r| r.strip_suffix(" has already been downloaded"));
+        if let Some(path) = line.strip_prefix("[download] Destination: ").or(already) {
+            self.side_file = [".vtt", ".srt", ".ass", ".ttml", ".json3"]
+                .iter()
+                .any(|ext| path.ends_with(ext));
+            if !self.side_file {
+                self.current += 1;
+                self.output_path = Some(path.to_string());
+                return self.set_stage("Downloading");
+            }
+            return false;
+        }
+        let stage = match line.split(']').next().unwrap_or("") {
+            "[youtube" => "Preparing",
+            "[Merger" => "Merging",
+            "[ExtractAudio" => "Converting audio",
+            "[Metadata" | "[EmbedThumbnail" | "[EmbedSubtitle" | "[ThumbnailsConvertor" => "Finishing",
+            _ => return false,
+        };
+        self.set_stage(stage)
     }
-    None
+
+    fn set_stage(&mut self, stage: &str) -> bool {
+        if self.stage.as_deref() == Some(stage) {
+            return false;
+        }
+        self.stage = Some(stage.to_string());
+        self.speed = None;
+        self.eta = None;
+        true
+    }
+
+    fn progress(&mut self, raw: &str) {
+        if self.side_file {
+            return;
+        }
+        let mut parts = raw.split('|').map(str::trim);
+        let Some(percent) = parts
+            .next()
+            .and_then(|p| p.trim_end_matches('%').parse::<f64>().ok())
+        else {
+            return;
+        };
+        let known = |v: Option<&str>| {
+            v.filter(|v| !v.is_empty() && *v != "NA" && !v.contains("Unknown"))
+                .map(String::from)
+        };
+        self.speed = known(parts.next());
+        self.eta = known(parts.next());
+        // Video is by far the larger stream, so it gets most of the bar.
+        let overall = match (self.streams, self.current) {
+            (2, 0 | 1) => percent * 0.85,
+            (2, _) => 85.0 + percent * 0.15,
+            _ => percent,
+        };
+        self.percent = self.percent.max(overall.min(100.0));
+    }
+}
+
+/// Turns yt-dlp errors into something a person can act on.
+pub fn friendly_error(raw: &str) -> String {
+    let lower = raw.to_lowercase();
+    let known = [
+        ("getaddrinfo failed", "No internet connection. Check your network and try again."),
+        ("failed to resolve", "No internet connection. Check your network and try again."),
+        ("private video", "This video is private."),
+        ("confirm your age", "This video is age-restricted and needs a signed-in account."),
+        ("not a bot", "YouTube is asking for a sign-in check. Wait a while, then try again."),
+        ("requested format is not available", "That format is not available for this video. Pick another one."),
+        ("no space left", "The disk is full. Free some space and retry."),
+        ("http error 403", "YouTube refused the download. Update the engine in Settings, then retry."),
+    ];
+    if let Some((_, message)) = known.iter().find(|(needle, _)| lower.contains(needle)) {
+        return (*message).to_string();
+    }
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"^.*?ERROR:\s*(?:\[[^\]]+\]\s*)?(?:[\w-]{11}:\s*)?").expect("error regex")
+    });
+    re.replace(raw.trim(), "").to_string()
 }
 
 pub struct LineSplitter {
@@ -431,5 +578,56 @@ impl LineSplitter {
             lines.push(String::from_utf8_lossy(&line).to_string());
         }
         lines
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_only_youtube_hosts() {
+        assert!(is_youtube("https://www.youtube.com/watch?v=jNQXAC9IVRw"));
+        assert!(is_youtube("https://music.youtube.com/watch?v=jNQXAC9IVRw"));
+        assert!(is_youtube("youtu.be/jNQXAC9IVRw"));
+        assert!(!is_youtube("https://evil.example/?u=youtube.com"));
+        assert!(!is_youtube("https://notyoutube.com/watch"));
+        assert!(!is_youtube("https://youtube.com@evil.example/"));
+    }
+
+    #[test]
+    fn channel_links_open_the_videos_tab() {
+        assert_eq!(normalize_url("https://www.youtube.com/@Jawed"), "https://www.youtube.com/@Jawed/videos");
+        assert_eq!(normalize_url("https://www.youtube.com/channel/UCabc/"), "https://www.youtube.com/channel/UCabc/videos");
+        assert_eq!(normalize_url("https://www.youtube.com/@Jawed/shorts"), "https://www.youtube.com/@Jawed/shorts");
+        assert!(looks_like_playlist("https://www.youtube.com/playlist?list=PL1"));
+        assert!(!looks_like_playlist("https://www.youtube.com/watch?v=jNQXAC9IVRw&list=PL1"));
+    }
+
+    #[test]
+    fn progress_never_goes_backwards_across_streams() {
+        let mut t = OutputTracker::default();
+        t.line("[info] jNQXAC9IVRw: Downloading 1 format(s): 395+251");
+        t.line("[download] Destination: a.en.vtt");
+        t.line("VIDORA_DL:100.0%|1MiB/s|NA");
+        assert_eq!(t.percent, 0.0);
+        t.line("[download] Destination: a.f395.mp4");
+        t.line("VIDORA_DL:100.0%|   2.68MiB/s|00:00");
+        assert_eq!(t.percent, 85.0);
+        assert_eq!(t.speed.as_deref(), Some("2.68MiB/s"));
+        t.line("[download] Destination: a.f251.webm");
+        t.line("VIDORA_DL: 10.0%|Unknown B/s|Unknown");
+        assert_eq!(t.percent, 86.5);
+        assert_eq!(t.speed, None);
+        assert!(t.line("[Merger] Merging formats into \"a.mp4\""));
+        assert_eq!(t.stage.as_deref(), Some("Merging"));
+        t.line("VIDORA_FILE:C:\\v\\t\u{e9}st.mp4");
+        assert_eq!(t.output_path.as_deref(), Some("C:\\v\\t\u{e9}st.mp4"));
+    }
+
+    #[test]
+    fn errors_are_readable() {
+        assert_eq!(friendly_error("ERROR: [youtube] jNQXAC9IVRw: Video unavailable"), "Video unavailable");
+        assert_eq!(friendly_error("ERROR: [youtube] jNQXAC9IVRw: Private video. Sign in"), "This video is private.");
     }
 }

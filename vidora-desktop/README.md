@@ -21,6 +21,17 @@ npm run tauri dev
 
 `npm run setup` downloads Windows `yt-dlp`, `ffmpeg`, and `ffprobe` into `src-tauri/binaries/`.
 
+### Working on the UI in a browser
+
+`npm run dev` serves the UI without the backend, so nothing can be downloaded there. Add sample data with `http://localhost:1420/?demo=1`, or `?demo=preview` for a loaded video.
+
+### Behaviour worth knowing
+
+- Unfinished downloads are saved when the app closes and come back paused.
+- `yt-dlp.exe` starts child processes, so stopping a job must end the whole process tree (`kill_tree` in `src-tauri/src/queue.rs`).
+- A clip or second quality of the same video gets a suffix in its file name, because yt-dlp skips names that already exist.
+- YouTube extraction works best with [Deno](https://deno.com) or Node.js installed. Without either, some formats may be missing.
+
 ## Production build
 
 Unsigned local installers (no updater artifacts):

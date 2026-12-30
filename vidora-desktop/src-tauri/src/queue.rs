@@ -1,15 +1,19 @@
 use crate::db;
 use crate::types::{HistoryItem, Job, JobStatus, Settings};
-use crate::ytdlp::{self, LineSplitter};
+use crate::ytdlp::{self, LineSplitter, OutputTracker};
 use chrono::Utc;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
-use tauri_plugin_shell::process::CommandChild;
+use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use uuid::Uuid;
+
+/// Caps UI updates per download; yt-dlp can report many times a second.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
 
 pub struct QueueState {
     pub jobs: Vec<Job>,
@@ -18,6 +22,7 @@ pub struct QueueState {
     flags: HashMap<String, Arc<JobFlags>>,
 }
 
+#[derive(Default)]
 struct JobFlags {
     cancel: AtomicBool,
     pause: AtomicBool,
@@ -43,7 +48,7 @@ pub fn spawn_scheduler(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         loop {
             try_start(&app);
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
     });
 }
@@ -63,32 +68,31 @@ fn try_start(app: &AppHandle) {
         let next = q.jobs.iter_mut().find(|j| j.status == JobStatus::Queued);
         if let Some(job) = next {
             job.status = JobStatus::Running;
-            job.progress = 0.0;
             job.error = None;
-            Some(job.clone())
+            job.stage = Some("Preparing".into());
+            let job = job.clone();
+            // Registered under the same lock, so an immediate pause or cancel is never missed.
+            let flags = Arc::new(JobFlags::default());
+            q.flags.insert(job.id.clone(), flags.clone());
+            Some((job, flags))
         } else {
             None
         }
     };
-    if let Some(job) = job {
+    if let Some((job, flags)) = job {
         emit_queue(app);
         let handle = app.clone();
         tauri::async_runtime::spawn(async move {
-            run_job(handle, job).await;
+            run_job(handle, job, flags).await;
         });
     }
 }
 
-async fn run_job(app: AppHandle, job: Job) {
-    let flags = Arc::new(JobFlags {
-        cancel: AtomicBool::new(false),
-        pause: AtomicBool::new(false),
-    });
+async fn run_job(app: AppHandle, job: Job, flags: Arc<JobFlags>) {
     let child_slot: Arc<Mutex<Option<CommandChild>>> = Arc::new(Mutex::new(None));
     {
         let state = app.state::<crate::AppState>();
         let mut q = state.queue.lock();
-        q.flags.insert(job.id.clone(), flags.clone());
         q.children.insert(job.id.clone(), child_slot.clone());
     }
 
@@ -120,91 +124,63 @@ async fn run_job(app: AppHandle, job: Job) {
         }
     };
     *child_slot.lock() = Some(child);
+    if flags.cancel.load(Ordering::SeqCst) || flags.pause.load(Ordering::SeqCst) {
+        kill_slot(&child_slot);
+    }
 
     let mut splitter = LineSplitter::new();
-    let mut output_path = None;
-    let mut last_err = String::new();
+    let mut tracker = OutputTracker::default();
+    let mut last_emit = Instant::now() - PROGRESS_INTERVAL;
     let mut exit_code = 1;
 
     while let Some(event) = rx.recv().await {
         match event {
-            tauri_plugin_shell::process::CommandEvent::Stdout(bytes)
-            | tauri_plugin_shell::process::CommandEvent::Stderr(bytes) => {
+            CommandEvent::Stdout(bytes) | CommandEvent::Stderr(bytes) => {
+                let mut important = false;
                 for line in splitter.push(&bytes) {
-                    if let Some(path) = ytdlp::parse_destination(&line) {
-                        output_path = Some(path);
-                    }
-                    if let Some((percent, speed, eta)) = ytdlp::parse_progress(&line) {
-                        update_progress(&app, &job.id, percent, speed, eta);
-                    }
-                    if line.starts_with("ERROR:") || line.contains("ERROR:") {
-                        last_err = line.clone();
-                    }
+                    important |= tracker.line(&line);
+                }
+                if important || last_emit.elapsed() >= PROGRESS_INTERVAL {
+                    last_emit = Instant::now();
+                    update_progress(&app, &job.id, &tracker);
                 }
             }
-            tauri_plugin_shell::process::CommandEvent::Terminated(payload) => {
-                exit_code = payload.code.unwrap_or(1);
-            }
-            tauri_plugin_shell::process::CommandEvent::Error(err) => {
-                last_err = err;
-            }
+            CommandEvent::Terminated(payload) => exit_code = payload.code.unwrap_or(1),
+            CommandEvent::Error(err) => tracker.error = Some(err),
             _ => {}
         }
     }
 
-    let (cancelled, paused) = (
-        flags.cancel.load(Ordering::SeqCst),
-        flags.pause.load(Ordering::SeqCst),
-    );
-    if cancelled {
-        finish(&app, &job.id, JobStatus::Cancelled, output_path, None);
-        return;
-    }
-    if paused {
-        set_status(&app, &job.id, JobStatus::Paused);
-        return;
-    }
+    let output_path = tracker.output_path;
+    // A job that finished just before the click is done, not paused or cancelled.
     if exit_code == 0 {
         persist_history(&app, &job, output_path.clone());
-        notify_done(&app, &job.title);
+        notify(&app, format!("Finished · {}", job.title));
         finish(&app, &job.id, JobStatus::Completed, output_path, None);
+    } else if flags.cancel.load(Ordering::SeqCst) {
+        finish(&app, &job.id, JobStatus::Cancelled, None, None);
+    } else if flags.pause.load(Ordering::SeqCst) {
+        finish(&app, &job.id, JobStatus::Paused, None, None);
     } else {
-        let msg = if last_err.is_empty() {
-            format!("yt-dlp exited with code {exit_code}")
-        } else {
-            last_err
-        };
-        finish(&app, &job.id, JobStatus::Failed, output_path, Some(msg));
+        let msg = tracker
+            .error
+            .unwrap_or_else(|| format!("yt-dlp exited with code {exit_code}"));
+        notify(&app, format!("Failed · {}", job.title));
+        finish(&app, &job.id, JobStatus::Failed, None, Some(msg));
     }
 }
 
-fn update_progress(
-    app: &AppHandle,
-    id: &str,
-    percent: f64,
-    speed: Option<String>,
-    eta: Option<String>,
-) {
+fn update_progress(app: &AppHandle, id: &str, tracker: &OutputTracker) {
     let state = app.state::<crate::AppState>();
     let mut q = state.queue.lock();
     if let Some(job) = q.jobs.iter_mut().find(|j| j.id == id) {
-        job.progress = percent;
-        job.speed = speed;
-        job.eta = eta;
+        // A resumed download re-reads what is on disk; do not flash back to zero.
+        job.progress = job.progress.max(tracker.percent);
+        job.speed = tracker.speed.clone();
+        job.eta = tracker.eta.clone();
+        job.stage = tracker.stage.clone();
     }
-    let jobs = q.jobs.clone();
-    drop(q);
-    let _ = app.emit("queue:update", jobs);
-}
-
-fn set_status(app: &AppHandle, id: &str, status: JobStatus) {
-    let state = app.state::<crate::AppState>();
-    let mut q = state.queue.lock();
-    if let Some(job) = q.jobs.iter_mut().find(|j| j.id == id) {
-        job.status = status;
-    }
-    q.children.remove(id);
-    emit_locked(app, &q.jobs);
+    let _ = app.emit("queue:update", &q.jobs);
 }
 
 fn finish(
@@ -220,6 +196,9 @@ fn finish(
         job.status = status.clone();
         job.output_path = output_path;
         job.error = error;
+        job.speed = None;
+        job.eta = None;
+        job.stage = None;
         if status == JobStatus::Completed {
             job.progress = 100.0;
         }
@@ -229,7 +208,12 @@ fn finish(
     emit_locked(app, &q.jobs);
 }
 
+/// Publishes a change to the queue and saves it. Lock order is always queue, then db.
 fn emit_locked(app: &AppHandle, jobs: &[Job]) {
+    let state = app.state::<crate::AppState>();
+    if let Err(err) = db::save_queue(&state.db.lock(), jobs) {
+        eprintln!("could not save queue: {err}");
+    }
     let _ = app.emit("queue:update", jobs);
 }
 
@@ -244,6 +228,7 @@ fn persist_history(app: &AppHandle, job: &Job, output_path: Option<String>) {
         format_label: Some(job.format.label.clone()),
         filepath: output_path,
         created_at: Utc::now().to_rfc3339(),
+        filesize: None,
     };
     let state = app.state::<crate::AppState>();
     let db = state.db.lock();
@@ -252,24 +237,25 @@ fn persist_history(app: &AppHandle, job: &Job, output_path: Option<String>) {
     let _ = app.emit("history:update", ());
 }
 
-fn notify_done(app: &AppHandle, title: &str) {
+fn notify(app: &AppHandle, body: String) {
+    let enabled = db::load_settings(&app.state::<crate::AppState>().db.lock())
+        .map(|s| s.notify)
+        .unwrap_or(true);
+    if !enabled {
+        return;
+    }
     let _ = app
         .notification()
         .builder()
         .title("Vidora")
-        .body(format!("Finished · {title}"))
+        .body(body)
         .show();
 }
 
-pub fn enqueue(app: &AppHandle, mut job: Job) {
+pub fn enqueue(app: &AppHandle, jobs: Vec<Job>) {
     let state = app.state::<crate::AppState>();
     let mut q = state.queue.lock();
-    if job.options.output_dir.is_empty() {
-        if let Ok(settings) = db::load_settings(&state.db.lock()) {
-            job.options.output_dir = settings.output_dir;
-        }
-    }
-    q.jobs.push(job);
+    q.jobs.extend(jobs);
     emit_locked(app, &q.jobs);
 }
 
@@ -282,11 +268,59 @@ pub fn pause_job(app: &AppHandle, id: &str) -> Result<(), String> {
     if job.status != JobStatus::Running {
         return Err("Job is not running".into());
     }
-    if let Some(flags) = q.flags.get(id) {
-        flags.pause.store(true, Ordering::SeqCst);
-    }
-    kill_child(&q, id);
+    stop(&q, id, |flags| &flags.pause);
     Ok(())
+}
+
+pub fn pause_all(app: &AppHandle) {
+    let state = app.state::<crate::AppState>();
+    let mut q = state.queue.lock();
+    for job in q.jobs.iter_mut().filter(|j| j.status == JobStatus::Queued) {
+        job.status = JobStatus::Paused;
+    }
+    for job in q.jobs.iter().filter(|j| j.status == JobStatus::Running) {
+        stop(&q, &job.id, |flags| &flags.pause);
+    }
+    emit_locked(app, &q.jobs);
+}
+
+pub fn resume_all(app: &AppHandle) {
+    let state = app.state::<crate::AppState>();
+    let mut q = state.queue.lock();
+    for job in q.jobs.iter_mut().filter(|j| j.status == JobStatus::Paused) {
+        job.status = JobStatus::Queued;
+    }
+    emit_locked(app, &q.jobs);
+}
+
+/// Drops finished jobs from the list. Files and library entries are untouched.
+pub fn remove_jobs(app: &AppHandle, ids: &[String]) {
+    let state = app.state::<crate::AppState>();
+    let mut q = state.queue.lock();
+    q.jobs.retain(|j| {
+        let finished = matches!(
+            j.status,
+            JobStatus::Completed | JobStatus::Failed | JobStatus::Cancelled
+        );
+        !(finished && ids.contains(&j.id))
+    });
+    emit_locked(app, &q.jobs);
+}
+
+/// Stops every download before the app exits; they resume from disk next time.
+pub fn shutdown(app: &AppHandle) {
+    let state = app.state::<crate::AppState>();
+    let q = state.queue.lock();
+    for (id, slot) in &q.children {
+        if let Some(flags) = q.flags.get(id) {
+            flags.pause.store(true, Ordering::SeqCst);
+        }
+        if let Some(child) = slot.lock().take() {
+            kill_tree(child);
+        }
+    }
+    // Progress is not saved while downloading, so record where each job got to.
+    let _ = db::save_queue(&state.db.lock(), &q.jobs);
 }
 
 pub fn resume_job(app: &AppHandle, id: &str) -> Result<(), String> {
@@ -315,10 +349,7 @@ pub fn cancel_job(app: &AppHandle, id: &str) -> Result<(), String> {
             job.status = JobStatus::Cancelled;
         }
         JobStatus::Running => {
-            if let Some(flags) = q.flags.get(id) {
-                flags.cancel.store(true, Ordering::SeqCst);
-            }
-            kill_child(&q, id);
+            stop(&q, id, |flags| &flags.cancel);
         }
         JobStatus::Paused => {
             job.status = JobStatus::Cancelled;
@@ -345,14 +376,28 @@ pub fn retry_job(app: &AppHandle, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn reorder(app: &AppHandle, from: usize, to: usize) -> Result<(), String> {
+/// Moves a waiting job past its waiting neighbours; other jobs keep their place.
+pub fn move_job(app: &AppHandle, id: &str, to: &str) -> Result<(), String> {
     let state = app.state::<crate::AppState>();
     let mut q = state.queue.lock();
-    if from >= q.jobs.len() || to >= q.jobs.len() {
-        return Err("Invalid index".into());
-    }
-    let job = q.jobs.remove(from);
-    q.jobs.insert(to, job);
+    let waiting: Vec<usize> = q
+        .jobs
+        .iter()
+        .enumerate()
+        .filter(|(_, j)| j.status == JobStatus::Queued)
+        .map(|(i, _)| i)
+        .collect();
+    let Some(pos) = waiting.iter().position(|i| q.jobs[*i].id == id) else {
+        return Err("Only waiting jobs can be moved".into());
+    };
+    let target = match to {
+        "top" => 0,
+        "up" => pos.saturating_sub(1),
+        "down" => (pos + 1).min(waiting.len() - 1),
+        _ => return Err("Unknown direction".into()),
+    };
+    let job = q.jobs.remove(waiting[pos]);
+    q.jobs.insert(waiting[target], job);
     emit_locked(app, &q.jobs);
     Ok(())
 }
@@ -362,10 +407,32 @@ pub fn apply_settings(app: &AppHandle, settings: &Settings) {
     state.queue.lock().concurrency = settings.concurrency.max(1).min(4);
 }
 
-fn kill_child(q: &QueueState, id: &str) {
-    if let Some(slot) = q.children.get(id) {
-        if let Some(child) = slot.lock().take() {
-            let _ = child.kill();
-        }
+fn stop(q: &QueueState, id: &str, flag: fn(&JobFlags) -> &AtomicBool) {
+    if let Some(flags) = q.flags.get(id) {
+        flag(flags).store(true, Ordering::SeqCst);
     }
+    if let Some(slot) = q.children.get(id) {
+        kill_slot(slot);
+    }
+}
+
+fn kill_slot(slot: &Mutex<Option<CommandChild>>) {
+    if let Some(child) = slot.lock().take() {
+        std::thread::spawn(move || kill_tree(child));
+    }
+}
+
+/// yt-dlp.exe is a launcher that runs the real downloader (and ffmpeg) as child
+/// processes. Killing only the launcher would leave the download running.
+fn kill_tree(child: CommandChild) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &child.pid().to_string(), "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
+    let _ = child.kill();
 }

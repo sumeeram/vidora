@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { readText } from "@tauri-apps/plugin-clipboard-manager";
 import { extractYoutubeUrl } from "../lib/format";
+import { wasCopiedHere } from "../lib/actions";
 import { useApp } from "../store/app";
 
 export function useClipboardWatch() {
@@ -14,16 +15,17 @@ export function useClipboardWatch() {
   useEffect(() => {
     if (!clipboardWatch) return;
     const tick = async () => {
-      if (!clipboardUnfocused && document.hidden) return;
+      if (!clipboardUnfocused && !document.hasFocus()) return;
       try {
         const text = await readText();
         const url = extractYoutubeUrl(text ?? "");
         if (!url || url === last.current) return;
         last.current = url;
+        if (wasCopiedHere(url) || url === useApp.getState().preview.url) return;
         pushToast({
           title: "YouTube link detected",
           body: url,
-          actionLabel: "Use URL",
+          actionLabel: "Preview",
           onAction: () => {
             useApp.getState().setPendingUrl(url);
             navigate("/");

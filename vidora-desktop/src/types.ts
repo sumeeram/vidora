@@ -12,6 +12,8 @@ export interface FormatSpec {
   kind: "audio" | "video" | "custom" | string;
   selector: string;
   audioExt?: string | null;
+  /** Container of an exact stream (kind "custom"). */
+  ext?: string | null;
 }
 
 export interface JobOptions {
@@ -22,6 +24,7 @@ export interface JobOptions {
   trimEnd: string;
   subtitles: boolean;
   autoSubs: boolean;
+  subLangs: string;
   embedChapters: boolean;
   embedThumbnail: boolean;
   noPlaylist: boolean;
@@ -37,6 +40,7 @@ export interface Job {
   format: FormatSpec;
   status: JobStatus;
   progress: number;
+  stage?: string | null;
   speed?: string | null;
   eta?: string | null;
   error?: string | null;
@@ -89,6 +93,9 @@ export interface Settings {
   embedThumbnail: boolean;
   writeSubs: boolean;
   writeAutoSubs: boolean;
+  subLangs: string;
+  defaultFormat: string;
+  notify: boolean;
 }
 
 export interface HistoryItem {
@@ -101,6 +108,8 @@ export interface HistoryItem {
   formatLabel?: string | null;
   filepath?: string | null;
   createdAt: string;
+  /** Missing when the file was moved or deleted. */
+  filesize?: number | null;
 }
 
 export interface FavoriteItem {
@@ -124,6 +133,7 @@ export interface Toast {
   id: string;
   title: string;
   body?: string;
+  tone?: "info" | "success" | "error";
   actionLabel?: string;
   onAction?: () => void;
 }
@@ -174,6 +184,7 @@ export function emptyOptions(settings?: Partial<Settings>): JobOptions {
     trimEnd: "",
     subtitles: settings?.writeSubs ?? false,
     autoSubs: settings?.writeAutoSubs ?? false,
+    subLangs: settings?.subLangs ?? "en",
     embedChapters: settings?.embedChapters ?? true,
     embedThumbnail: settings?.embedThumbnail ?? true,
     noPlaylist: true,

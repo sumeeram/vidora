@@ -1,47 +1,46 @@
 import { motion } from "motion/react";
+import { Play } from "lucide-react";
 import { DownloadCta } from "./DownloadCta";
 import { item, springs, stagger } from "../motion/tokens";
 import { hasInstaller } from "../lib/download";
 
+const previewJobs = [
+  { title: "Coastal hike, golden hour", meta: "1080p", status: "Downloading", value: 64 },
+  { title: "Rooftop live set", meta: "MP3", status: "Downloading", value: 28 },
+  { title: "Interview: analog film", meta: "720p", status: "Waiting", value: 0 },
+];
+
+/** A small, static picture of the app's queue. */
 function HeroPreview() {
   return (
-    <motion.div
-      variants={item}
-      className="glass relative overflow-hidden rounded-[1.6rem] p-4 sm:p-5"
-    >
-      <div
-        aria-hidden
-        className="pointer-events-none absolute -right-10 -top-16 h-40 w-40 rounded-full bg-primary/15 blur-3xl"
-      />
-      <div className="mb-4 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5" aria-hidden>
-          <span className="size-2.5 rounded-full bg-base-content/20" />
-          <span className="size-2.5 rounded-full bg-base-content/20" />
-          <span className="size-2.5 rounded-full bg-base-content/20" />
-        </div>
-        <p className="font-display text-xs tracking-wide text-base-content/55">
-          Vidora
-        </p>
+    <motion.div variants={item} className="glass rounded-box p-5" aria-hidden>
+      <div className="flex items-center justify-between">
+        <p className="font-display font-semibold">Queue</p>
+        <p className="text-xs text-base-content/70">2 downloading, 1 waiting</p>
       </div>
-      <p className="text-xs font-medium uppercase tracking-[0.16em] text-primary/90">
-        Paste a YouTube link
-      </p>
-      <div className="mt-3 rounded-2xl border border-base-content/8 bg-base-100/40 px-3.5 py-3 text-sm text-base-content/55">
-        youtube.com/watch?v=…
-      </div>
-      <div className="mt-4 flex flex-wrap gap-2">
-        <span className="preview-chip" data-active="true">
-          MP3
-        </span>
-        <span className="preview-chip">M4A</span>
-        <span className="preview-chip">1080p</span>
-        <span className="preview-chip">4K</span>
-      </div>
-      <div className="mt-5 flex items-center justify-between gap-3">
-        <span className="text-caption text-base-content/50">Queue ready</span>
-        <span className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-3 py-1.5 text-xs font-semibold text-primary-content">
-          Download
-        </span>
+      <div className="mt-4 space-y-2">
+        {previewJobs.map((job) => (
+          <div
+            key={job.title}
+            className="grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-3 rounded-lg border border-base-content/12 p-2.5"
+          >
+            <div className="grid aspect-video place-items-center rounded-md bg-base-300">
+              <Play size={14} className="text-base-content/70" />
+            </div>
+            <div className="min-w-0">
+              <p className="truncate text-sm font-semibold">{job.title}</p>
+              <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-base-300">
+                <div className="h-full rounded-full bg-primary" style={{ width: `${job.value}%` }} />
+              </div>
+              <p className="mt-1.5 flex justify-between text-xs text-base-content/70">
+                <span>
+                  {job.status} · {job.meta}
+                </span>
+                <span className="tabular-nums">{job.value ? `${job.value}%` : ""}</span>
+              </p>
+            </div>
+          </div>
+        ))}
       </div>
     </motion.div>
   );
@@ -79,7 +78,7 @@ export function Hero() {
           variants={item}
           className="mt-9 flex flex-col items-start gap-3 sm:flex-row sm:flex-wrap sm:items-center"
         >
-          <DownloadCta glow />
+          <DownloadCta />
           <motion.a
             href="#features"
             whileTap={{ scale: 0.97 }}
@@ -91,7 +90,7 @@ export function Hero() {
         </motion.div>
         <motion.p
           variants={item}
-          className="mt-5 max-w-md text-caption leading-relaxed text-base-content/50"
+          className="mt-5 max-w-md text-caption leading-relaxed text-base-content/70"
         >
           {hasInstaller()
             ? "Windows may warn about unsigned apps the first time. Choose More info, then Run anyway."

@@ -1,31 +1,38 @@
 import { create } from "zustand";
 
-export type ThemeName = "vidora-dark" | "vidora-light";
+export type ThemeMode = "system" | "vidora-dark" | "vidora-light";
+
+const KEY = "vidora-theme";
+const prefersDark = window.matchMedia("(prefers-color-scheme: dark)");
+
+export function isThemeMode(value: unknown): value is ThemeMode {
+  return value === "system" || value === "vidora-dark" || value === "vidora-light";
+}
+
+function applyTheme(mode: ThemeMode) {
+  const theme =
+    mode === "system" ? (prefersDark.matches ? "vidora-dark" : "vidora-light") : mode;
+  document.documentElement.setAttribute("data-theme", theme);
+  localStorage.setItem(KEY, mode);
+}
 
 interface ThemeState {
-  theme: ThemeName;
-  setTheme: (theme: ThemeName) => void;
-  toggle: () => void;
+  mode: ThemeMode;
+  setMode: (mode: ThemeMode) => void;
 }
 
-function applyTheme(theme: ThemeName) {
-  document.documentElement.setAttribute("data-theme", theme);
-  localStorage.setItem("vidora-theme", theme);
-}
-
-const initial =
-  (localStorage.getItem("vidora-theme") as ThemeName | null) ?? "vidora-dark";
+const stored = localStorage.getItem(KEY);
+const initial: ThemeMode = isThemeMode(stored) ? stored : "vidora-dark";
 applyTheme(initial);
 
-export const useTheme = create<ThemeState>((set, get) => ({
-  theme: initial,
-  setTheme: (theme) => {
-    applyTheme(theme);
-    set({ theme });
-  },
-  toggle: () => {
-    const next = get().theme === "vidora-dark" ? "vidora-light" : "vidora-dark";
-    applyTheme(next);
-    set({ theme: next });
+export const useTheme = create<ThemeState>((set) => ({
+  mode: initial,
+  setMode: (mode) => {
+    applyTheme(mode);
+    set({ mode });
   },
 }));
+
+prefersDark.addEventListener("change", () => {
+  if (useTheme.getState().mode === "system") applyTheme("system");
+});

@@ -1,170 +1,166 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { AnimatePresence, motion } from "motion/react";
-import { FolderOpen, ListVideo, Pause, Play, RotateCcw, X } from "lucide-react";
+import { AnimatePresence } from "motion/react";
+import { FolderOpen, ListVideo, Pause, Play, RotateCcw, Trash2, X } from "lucide-react";
 import { EmptyState } from "../components/EmptyState";
 import { PageHeader } from "../components/PageHeader";
 import { QueueRow } from "../components/QueueRow";
+import { attempt, openDownloadFolder } from "../lib/actions";
 import { api } from "../lib/api";
 import { useApp } from "../store/app";
 import type { JobStatus } from "../types";
 
+const BULK: {
+  label: string;
+  icon: typeof Pause;
+  statuses: JobStatus[];
+  action: (id: string) => Promise<void>;
+}[] = [
+  { label: "Pause", icon: Pause, statuses: ["running"], action: api.pauseJob },
+  { label: "Resume", icon: Play, statuses: ["paused"], action: api.resumeJob },
+  { label: "Retry", icon: RotateCcw, statuses: ["failed", "cancelled"], action: api.retryJob },
+  { label: "Cancel", icon: X, statuses: ["queued", "running", "paused"], action: api.cancelJob },
+  {
+    label: "Remove",
+    icon: Trash2,
+    statuses: ["completed", "failed", "cancelled"],
+    action: (id) => api.removeJobs([id]),
+  },
+];
+
 export default function Queue() {
   const queue = useApp((s) => s.queue);
-  const settings = useApp((s) => s.settings);
+  const concurrency = useApp((s) => s.settings.concurrency);
   const pushToast = useApp((s) => s.pushToast);
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const active = queue.filter((job) => job.status === "running").length;
 
   useEffect(() => {
-    setSelected((ids) => ids.filter((id) => queue.some((job) => job.id === id)));
+    setSelected((ids) => {
+      const kept = ids.filter((id) => queue.some((job) => job.id === id));
+      return kept.length === ids.length ? ids : kept;
+    });
   }, [queue]);
 
-  const selectedJobs = useMemo(
-    () => queue.filter((job) => selected.includes(job.id)),
-    [queue, selected],
-  );
-  const allSelected = queue.length > 0 && selected.length === queue.length;
-  const canPause = selectedJobs.some((job) => job.status === "running");
-  const canResume = selectedJobs.some((job) => job.status === "paused");
-  const canCancel = selectedJobs.some((job) =>
-    ["queued", "running", "paused"].includes(job.status),
-  );
-  const canRetry = selectedJobs.some((job) => job.status === "failed" || job.status === "cancelled");
+  const selectedJobs = useMemo(() => queue.filter((job) => selected.includes(job.id)), [queue, selected]);
+  const waiting = queue.filter((job) => job.status === "queued");
+  const running = queue.filter((job) => job.status === "running").length;
+  const paused = queue.filter((job) => job.status === "paused").length;
+  const finished = queue.filter((job) => job.status === "completed" || job.status === "cancelled");
 
-  function toggle(id: string) {
-    setSelected((curr) => (curr.includes(id) ? curr.filter((item) => item !== id) : [...curr, id]));
-  }
-
-  async function runBulk(
-    label: string,
-    statuses: JobStatus[],
-    action: (id: string) => Promise<void>,
-  ) {
-    const ids = selectedJobs.filter((job) => statuses.includes(job.status)).map((job) => job.id);
-    if (!ids.length) return;
+  async function runBulk(bulk: (typeof BULK)[number]) {
+    const ids = selectedJobs.filter((job) => bulk.statuses.includes(job.status)).map((job) => job.id);
     setBusy(true);
-    const results = await Promise.allSettled(ids.map((id) => action(id)));
-    const failed = results.filter((result) => result.status === "rejected");
-    if (failed.length) {
-      pushToast({
-        title: `${label} finished with errors`,
-        body: `${failed.length} of ${ids.length} could not be updated.`,
-      });
-    } else {
-      pushToast({ title: `${label} · ${ids.length}` });
-    }
+    const results = await Promise.allSettled(ids.map(bulk.action));
     setBusy(false);
-  }
-
-  async function openFolder() {
-    try {
-      await api.openDownloadFolder(settings.outputDir);
-    } catch (err) {
-      pushToast({ title: "Could not open folder", body: String(err) });
+    const failed = results.filter((result) => result.status === "rejected").length;
+    if (failed) {
+      pushToast({
+        title: `${bulk.label} did not work for every item`,
+        body: `${failed} of ${ids.length} could not be changed.`,
+        tone: "error",
+      });
     }
   }
 
   return (
-    <section className="max-w-4xl">
-      <PageHeader title="Queue" description="Downloads run locally, in the order you set.">
-        <button className="btn btn-ghost btn-sm gap-2" onClick={() => void openFolder()}>
+    <section>
+      <PageHeader
+        title="Queue"
+        description={
+          queue.length
+            ? `${running} downloading, ${waiting.length} waiting. Up to ${concurrency} at once.`
+            : "Downloads run here, in the order you set."
+        }
+      >
+        {running + waiting.length > 0 ? (
+          <button className="btn btn-sm" onClick={() => void attempt("Could not pause", api.pauseAll)}>
+            <Pause size={14} />
+            Pause all
+          </button>
+        ) : null}
+        {paused > 0 ? (
+          <button className="btn btn-sm" onClick={() => void attempt("Could not resume", api.resumeAll)}>
+            <Play size={14} />
+            Resume all
+          </button>
+        ) : null}
+        {finished.length > 0 ? (
+          <button
+            className="btn btn-sm"
+            onClick={() =>
+              void attempt("Could not clear", () => api.removeJobs(finished.map((job) => job.id)))
+            }
+          >
+            <Trash2 size={14} />
+            Clear finished
+          </button>
+        ) : null}
+        <button className="btn btn-sm" onClick={() => void openDownloadFolder()}>
           <FolderOpen size={14} />
           Open folder
         </button>
-        <span className="badge badge-primary badge-outline">
-          {active}/{settings.concurrency} running
-        </span>
       </PageHeader>
 
       {queue.length > 0 ? (
-        <div className="mt-6 flex flex-wrap items-center gap-2">
-          <label className="label cursor-pointer justify-start gap-2 py-0">
+        <div className="mt-5 flex h-8 items-center gap-2 pl-[17px]">
+          <label className="mr-2 flex cursor-pointer items-center gap-4 text-sm text-muted">
             <input
               type="checkbox"
               className="checkbox checkbox-sm checkbox-primary"
-              checked={allSelected}
+              checked={selected.length === queue.length}
               onChange={(e) => setSelected(e.target.checked ? queue.map((job) => job.id) : [])}
             />
-            <span className="text-sm opacity-70">
-              {selected.length ? `${selected.length} selected` : "Select"}
-            </span>
+            {selected.length ? `${selected.length} selected` : "Select all"}
           </label>
-          {selected.length > 0 ? (
-            <>
+          {BULK.filter((bulk) => selectedJobs.some((job) => bulk.statuses.includes(job.status))).map(
+            (bulk) => (
               <button
-                className="btn btn-ghost btn-sm gap-1"
-                disabled={busy || !canPause}
-                onClick={() => void runBulk("Paused", ["running"], (id) => api.pauseJob(id))}
+                key={bulk.label}
+                className="btn btn-ghost btn-sm"
+                disabled={busy}
+                onClick={() => void runBulk(bulk)}
               >
-                <Pause size={14} />
-                Pause
+                <bulk.icon size={14} />
+                {bulk.label}
               </button>
-              <button
-                className="btn btn-ghost btn-sm gap-1"
-                disabled={busy || !canResume}
-                onClick={() => void runBulk("Resumed", ["paused"], (id) => api.resumeJob(id))}
-              >
-                <Play size={14} />
-                Resume
-              </button>
-              <button
-                className="btn btn-ghost btn-sm gap-1"
-                disabled={busy || !canRetry}
-                onClick={() =>
-                  void runBulk("Retried", ["failed", "cancelled"], (id) => api.retryJob(id))
-                }
-              >
-                <RotateCcw size={14} />
-                Retry
-              </button>
-              <button
-                className="btn btn-ghost btn-sm gap-1 text-error"
-                disabled={busy || !canCancel}
-                onClick={() =>
-                  void runBulk("Cancelled", ["queued", "running", "paused"], (id) =>
-                    api.cancelJob(id),
-                  )
-                }
-              >
-                <X size={14} />
-                Cancel
-              </button>
-            </>
-          ) : null}
+            ),
+          )}
         </div>
       ) : null}
 
-      <div className="mt-5 space-y-2">
-        <AnimatePresence initial={false}>
-          {queue.length === 0 ? (
-            <motion.div key="empty" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-              <EmptyState
-                icon={ListVideo}
-                title="Queue is empty"
-                body="Preview a YouTube link on Home, pick a format, then add it here."
-                action={
-                  <Link to="/" className="btn btn-primary rounded-2xl">
-                    Go to Home
-                  </Link>
-                }
-              />
-            </motion.div>
-          ) : (
-            queue.map((job, index) => (
+      {queue.length === 0 ? (
+        <EmptyState
+          className="mt-5"
+          icon={ListVideo}
+          title="Nothing in the queue"
+          body="Preview a YouTube link, pick a format, and it will download here."
+          action={
+            <Link to="/" className="btn btn-primary">
+              Add a link
+            </Link>
+          }
+        />
+      ) : (
+        <div className="mt-2 space-y-2">
+          <AnimatePresence initial={false}>
+            {queue.map((job) => (
               <QueueRow
                 key={job.id}
                 job={job}
-                index={index}
-                total={queue.length}
+                isFirst={waiting[0]?.id === job.id}
+                isLast={waiting[waiting.length - 1]?.id === job.id}
                 selected={selected.includes(job.id)}
-                onToggleSelect={toggle}
+                onToggleSelect={(id) =>
+                  setSelected((curr) =>
+                    curr.includes(id) ? curr.filter((other) => other !== id) : [...curr, id],
+                  )
+                }
               />
-            ))
-          )}
-        </AnimatePresence>
-      </div>
+            ))}
+          </AnimatePresence>
+        </div>
+      )}
     </section>
   );
 }

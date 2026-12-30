@@ -7,11 +7,9 @@ import { springs } from "../motion/tokens";
 export function DownloadCta({
   size = "lg",
   label,
-  glow = false,
 }: {
   size?: "sm" | "lg";
   label?: string;
-  glow?: boolean;
 }) {
   const ready = hasInstaller();
   const href = getDownloadUrl();
@@ -22,7 +20,7 @@ export function DownloadCta({
       : "btn btn-primary btn-sm rounded-xl gap-2 shadow-none",
   );
 
-  const control = ready ? (
+  return ready ? (
     <motion.a
       href={href}
       target="_blank"
@@ -41,7 +39,4 @@ export function DownloadCta({
       {text}
     </button>
   );
-
-  if (!glow) return control;
-  return <span className="cta-glow">{control}</span>;
 }

@@ -1,491 +1,590 @@
-import { DragEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { motion } from "motion/react";
-import { AlertCircle, Download, Link2, Search, Star } from "lucide-react";
-import { BrandMark } from "../components/BrandMark";
+import { ClipboardEvent, DragEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { AlertCircle, ClipboardPaste, Download, Link2, ListVideo, Search, Star } from "lucide-react";
+import { readText } from "@tauri-apps/plugin-clipboard-manager";
+import { AdvancedOptions } from "../components/AdvancedOptions";
 import { EmptyState } from "../components/EmptyState";
 import { FormatPicker } from "../components/FormatPicker";
-import { AdvancedOptions } from "../components/AdvancedOptions";
-import { GlassPanel } from "../components/GlassPanel";
+import { IconButton } from "../components/IconButton";
+import { MediaRow } from "../components/MediaRow";
+import { PageHeader } from "../components/PageHeader";
+import { Thumb } from "../components/Thumb";
+import { LINK_INPUT_ID } from "../hooks/useShortcuts";
+import { attempt, toggleFavorite } from "../lib/actions";
 import { api, type EnqueueShape } from "../lib/api";
-import { extractYoutubeUrlFromDrop, formatDuration } from "../lib/format";
-import { useApp } from "../store/app";
 import {
-  FORMAT_PRESETS,
-  emptyOptions,
-  type FormatInfo,
-  type FormatSpec,
-  type MediaInfo,
-} from "../types";
-import { item, springs, stagger } from "../motion/tokens";
-import clsx from "clsx";
+  extractYoutubeUrls,
+  extractYoutubeUrlsFromDrop,
+  formatBytes,
+  formatDuration,
+  isRateLimit,
+  playlistUrlOf,
+  trimError,
+} from "../lib/format";
+import { estimateSize, fromRawFormat, pickPreset } from "../lib/formats";
+import { useApp } from "../store/app";
+import { emptyOptions, type FormatSpec, type MediaInfo, type PlaylistEntry } from "../types";
+
+/** Id of the made-up playlist that groups several pasted links. */
+const BATCH_ID = "vidora-batch";
 
 export default function Home() {
   const navigate = useNavigate();
+  const location = useLocation();
   const settings = useApp((s) => s.settings);
   const sidecar = useApp((s) => s.sidecar);
+  const history = useApp((s) => s.history);
+  const favorites = useApp((s) => s.favorites);
   const pushToast = useApp((s) => s.pushToast);
   const pendingUrl = useApp((s) => s.pendingUrl);
   const setPendingUrl = useApp((s) => s.setPendingUrl);
-  const [url, setUrl] = useState(pendingUrl);
-  const [loading, setLoading] = useState(false);
+  const { url: previewedUrl, info } = useApp((s) => s.preview);
+  const setPreview = useApp((s) => s.setPreview);
+
+  const [url, setUrl] = useState(previewedUrl);
+  const [loading, setLoading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [info, setInfo] = useState<MediaInfo | null>(null);
-  const [format, setFormat] = useState<FormatSpec>(FORMAT_PRESETS[4]);
-  const [options, setOptions] = useState(emptyOptions(settings));
-  const [selected, setSelected] = useState<string[]>([]);
-  const [favorited, setFavorited] = useState(false);
-  const [customId, setCustomId] = useState("");
-  const [playlistQuery, setPlaylistQuery] = useState("");
   const [dragging, setDragging] = useState(false);
-  const [queuing, setQueuing] = useState(false);
-  const selectAllRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  /** Bumped per request; an answer to an older one is ignored. */
+  const request = useRef(0);
 
   const engineBlocked = sidecar !== null && !sidecar.ready;
+  const playlistUrl = info?.kind === "video" ? playlistUrlOf(previewedUrl) : null;
+
+  useEffect(() => () => void (request.current += 1), []);
 
   useEffect(() => {
-    setOptions((prev) => ({
-      ...prev,
-      outputDir: settings.outputDir || prev.outputDir,
-      filenameTemplate: settings.filenameTemplate || prev.filenameTemplate,
-      rateLimit: settings.rateLimit,
-      subtitles: settings.writeSubs,
-      autoSubs: settings.writeAutoSubs,
-      embedChapters: settings.embedChapters,
-      embedThumbnail: settings.embedThumbnail,
-    }));
-  }, [settings]);
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }, [location.state]);
 
   useEffect(() => {
     if (!pendingUrl) return;
-    const next = pendingUrl;
     setPendingUrl("");
-    void previewUrl(next);
+    void previewUrl(pendingUrl);
   }, [pendingUrl, setPendingUrl]);
 
-  const visibleEntries = useMemo(() => {
-    if (!info || info.kind !== "playlist") return [];
-    const q = playlistQuery.trim().toLowerCase();
-    if (!q) return info.entries;
-    return info.entries.filter(
-      (entry) =>
-        entry.title.toLowerCase().includes(q) ||
-        (entry.channel ?? "").toLowerCase().includes(q),
-    );
-  }, [info, playlistQuery]);
+  function stopLoading() {
+    request.current += 1;
+    setLoading(null);
+  }
 
-  const allVisibleSelected =
-    visibleEntries.length > 0 && visibleEntries.every((entry) => selected.includes(entry.id));
-  const someVisibleSelected = visibleEntries.some((entry) => selected.includes(entry.id));
-
-  useEffect(() => {
-    if (selectAllRef.current) {
-      selectAllRef.current.indeterminate = someVisibleSelected && !allVisibleSelected;
-    }
-  }, [allVisibleSelected, someVisibleSelected]);
-
-  async function previewUrl(target = url) {
+  async function previewUrl(target: string) {
     const trimmed = target.trim();
     if (!trimmed) return;
+    const id = ++request.current;
     setUrl(trimmed);
+    setPreview("", null);
     setError(null);
-    setLoading(true);
+    setLoading("Reading link…");
     try {
       const next = await api.fetchInfo(trimmed);
-      setInfo(next);
-      setSelected(next.entries.map((entry) => entry.id));
-      setFavorited(await api.isFavorite(next.url, next.id));
-      setCustomId("");
-      setPlaylistQuery("");
+      if (id === request.current) setPreview(trimmed, next);
     } catch (err) {
-      setInfo(null);
-      setError(String(err));
+      if (id === request.current) setError(String(err));
     } finally {
-      setLoading(false);
+      if (id === request.current) setLoading(null);
     }
   }
 
-  function fetchInfo(event?: FormEvent) {
-    event?.preventDefault();
-    void previewUrl(url);
-  }
-
-  function resetPreview() {
-    setInfo(null);
+  /** Looks up several links and shows them together as one selectable list. */
+  async function previewMany(urls: string[]) {
+    const id = ++request.current;
+    setUrl("");
+    setPreview("", null);
     setError(null);
-    setFavorited(false);
-    setSelected([]);
-    setCustomId("");
-    setPlaylistQuery("");
+    const results: (MediaInfo | null)[] = urls.map(() => null);
+    let next = 0;
+    let done = 0;
+    const show = () => setLoading(`Reading links… ${done} of ${urls.length}`);
+    show();
+    const worker = async () => {
+      while (next < urls.length && id === request.current) {
+        const index = next++;
+        results[index] = await api.fetchInfo(urls[index]).catch(() => null);
+        done += 1;
+        if (id === request.current) show();
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    if (id !== request.current) return;
+    setLoading(null);
+
+    const entries = new Map<string, PlaylistEntry>();
+    for (const found of results) {
+      if (!found) continue;
+      const list = found.kind === "playlist" ? found.entries : [found];
+      for (const entry of list) {
+        entries.set(entry.id, {
+          id: entry.id,
+          title: entry.title,
+          url: entry.url,
+          thumbnail: entry.thumbnail,
+          duration: entry.duration,
+          channel: entry.channel ?? found.channel,
+        });
+      }
+    }
+    const failed = results.filter((result) => !result).length;
+    if (!entries.size) {
+      setError("None of those links could be read.");
+      return;
+    }
+    if (failed) {
+      pushToast({ title: `${failed} of ${urls.length} links could not be read`, tone: "error" });
+    }
+    setPreview("", {
+      kind: "playlist",
+      id: BATCH_ID,
+      title: `${urls.length} pasted links`,
+      url: "",
+      formats: [],
+      entries: Array.from(entries.values()),
+    });
   }
 
-  const chosenFormat = useMemo(() => {
-    if (!customId || !info) return format;
-    const raw = info.formats.find((item) => item.id === customId);
-    if (!raw) return format;
-    return fromRawFormat(raw);
-  }, [customId, format, info]);
+  function submitText(text: string) {
+    const urls = extractYoutubeUrls(text);
+    if (urls.length > 1) void previewMany(urls);
+    else void previewUrl(urls[0] ?? text);
+  }
 
-  async function queueCurrent() {
-    if (!info) return;
-    setQueuing(true);
-    try {
-      if (info.kind === "playlist") {
-        const requests: EnqueueShape[] = info.entries
-          .filter((entry) => selected.includes(entry.id))
+  async function pasteFromClipboard() {
+    await attempt("Could not read the clipboard", async () => {
+      const text = (await readText()) ?? "";
+      if (!extractYoutubeUrls(text).length) {
+        pushToast({ title: "No YouTube link on the clipboard" });
+        return;
+      }
+      submitText(text);
+    });
+  }
+
+  function handlePaste(event: ClipboardEvent<HTMLInputElement>) {
+    const text = event.clipboardData.getData("text");
+    if (engineBlocked || !extractYoutubeUrls(text).length) return;
+    event.preventDefault();
+    submitText(text);
+  }
+
+  function handleDrag(event: DragEvent<HTMLElement>) {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    setDragging(true);
+  }
+
+  function handleDrop(event: DragEvent<HTMLElement>) {
+    event.preventDefault();
+    setDragging(false);
+    if (engineBlocked) return;
+    const urls = extractYoutubeUrlsFromDrop(event.dataTransfer);
+    if (urls.length) submitText(urls.join("\n"));
+    else pushToast({ title: "That is not a YouTube link", tone: "error" });
+  }
+
+  return (
+    <section
+      className="relative min-h-[calc(100vh-3rem)]"
+      onDragEnter={handleDrag}
+      onDragOver={handleDrag}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false);
+      }}
+      onDrop={handleDrop}
+    >
+      {dragging ? (
+        <div className="drop-overlay pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-box">
+          <p className="font-display text-xl">Drop to preview</p>
+        </div>
+      ) : null}
+
+      <PageHeader
+        title="Download from YouTube"
+        description="Paste a video, playlist or channel link. Several links at once work too."
+      />
+
+      <form
+        className="mt-5 flex gap-2"
+        onSubmit={(event: FormEvent) => {
+          event.preventDefault();
+          submitText(url);
+        }}
+      >
+        <label className="input input-lg min-w-0 flex-1 gap-3 text-base">
+          <Link2 size={18} className="shrink-0 text-muted" aria-hidden />
+          <input
+            id={LINK_INPUT_ID}
+            ref={inputRef}
+            className="grow"
+            placeholder="https://www.youtube.com/watch?v=…"
+            value={url}
+            spellCheck={false}
+            onPaste={handlePaste}
+            onChange={(e) => {
+              setUrl(e.target.value);
+              setError(null);
+              if (loading) stopLoading();
+              if (info) setPreview("", null);
+            }}
+            aria-label="YouTube link"
+          />
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm -mr-1"
+            disabled={engineBlocked}
+            onClick={() => void pasteFromClipboard()}
+          >
+            <ClipboardPaste size={16} />
+            Paste
+          </button>
+        </label>
+        {loading ? (
+          <button type="button" className="btn btn-lg w-32 text-base" onClick={stopLoading}>
+            Stop
+          </button>
+        ) : (
+          <button
+            type="submit"
+            className={`btn btn-lg w-32 text-base ${info ? "" : "btn-primary"}`}
+            disabled={!url.trim() || engineBlocked}
+          >
+            Preview
+          </button>
+        )}
+      </form>
+
+      {engineBlocked ? (
+        <p className="mt-3 text-sm text-warning" role="alert">
+          {sidecar?.message}
+        </p>
+      ) : null}
+
+      {loading ? <PreviewSkeleton label={loading} /> : null}
+
+      {error ? (
+        <EmptyState
+          className="mt-6"
+          tone="error"
+          icon={AlertCircle}
+          title="Could not read that link"
+          body={error}
+          action={
+            url.trim() ? (
+              <button className="btn btn-primary" onClick={() => submitText(url)}>
+                Try again
+              </button>
+            ) : undefined
+          }
+        />
+      ) : null}
+
+      {playlistUrl ? (
+        <div className="surface mt-6 flex items-center gap-3 px-4 py-2.5 text-sm">
+          <ListVideo size={18} className="shrink-0 text-primary" aria-hidden />
+          <span className="min-w-0 flex-1">This video is part of a playlist.</span>
+          <button className="btn btn-sm" onClick={() => void previewUrl(playlistUrl)}>
+            Show whole playlist
+          </button>
+        </div>
+      ) : null}
+
+      {info ? (
+        <Preview
+          key={`${info.id}:${previewedUrl}`}
+          info={info}
+          engineBlocked={engineBlocked}
+          onQueued={() => {
+            setPreview("", null);
+            setUrl("");
+            navigate("/queue");
+          }}
+        />
+      ) : null}
+
+      {!loading && !error && !info ? (
+        history.length > 0 ? (
+          <div className="mt-8">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display font-semibold">Recent downloads</h2>
+              <Link to="/library" className="btn btn-ghost btn-sm">
+                See all
+              </Link>
+            </div>
+            <div className="mt-3 space-y-2">
+              {history.slice(0, 4).map((item) => (
+                <MediaRow
+                  key={item.id}
+                  item={item}
+                  favorited={favorites.some((fav) => fav.url === item.url || (item.videoId && fav.videoId === item.videoId))}
+                  onAgain={() => void previewUrl(item.url)}
+                />
+              ))}
+            </div>
+          </div>
+        ) : (
+          <EmptyState
+            className="mt-6"
+            icon={Download}
+            title="Your downloads will appear here"
+            body="You can also drag a link onto this page. Only download media you have the right to save."
+          />
+        )
+      ) : null}
+
+      {settings.outputDir && info ? (
+        <p className="mt-3 truncate text-xs text-muted">Saves to {settings.outputDir}</p>
+      ) : null}
+    </section>
+  );
+}
+
+function Preview({
+  info,
+  engineBlocked,
+  onQueued,
+}: {
+  info: MediaInfo;
+  engineBlocked: boolean;
+  onQueued: () => void;
+}) {
+  const settings = useApp((s) => s.settings);
+  const history = useApp((s) => s.history);
+  const favorites = useApp((s) => s.favorites);
+  const pushToast = useApp((s) => s.pushToast);
+  const [preset, setPreset] = useState<FormatSpec>(() => pickPreset(settings.defaultFormat, info));
+  const [customId, setCustomId] = useState("");
+  const [options, setOptions] = useState(() => emptyOptions(settings));
+  const [selected, setSelected] = useState(() => new Set(info.entries.map((entry) => entry.id)));
+  const [queuing, setQueuing] = useState(false);
+
+  const isPlaylist = info.kind === "playlist";
+  const favorited = favorites.some((fav) => fav.url === info.url || fav.videoId === info.id);
+  const savedAs = history
+    .filter((item) => item.videoId === info.id && item.filesize != null)
+    .map((item) => item.formatLabel);
+  const format = useMemo(() => {
+    const raw = info.formats.find((item) => item.id === customId);
+    return raw ? fromRawFormat(raw) : preset;
+  }, [customId, info, preset]);
+
+  const trimProblem = isPlaylist ? null : trimError(options.trimStart, options.trimEnd, info.duration);
+  const trimmed = Boolean(options.trimStart.trim() || options.trimEnd.trim());
+  const size = isPlaylist || trimmed ? null : estimateSize(info, format);
+  const blocked =
+    queuing ||
+    engineBlocked ||
+    Boolean(trimProblem) ||
+    !isRateLimit(options.rateLimit) ||
+    (isPlaylist && selected.size === 0);
+
+  async function queue() {
+    const requests: EnqueueShape[] = isPlaylist
+      ? info.entries
+          .filter((entry) => selected.has(entry.id))
           .map((entry) => ({
             url: entry.url,
             title: entry.title,
             thumbnail: entry.thumbnail,
             channel: entry.channel ?? info.channel,
             videoId: entry.id,
-            format: chosenFormat,
+            format,
             options,
-          }));
-        if (!requests.length) {
-          pushToast({ title: "Select at least one video" });
-          return;
-        }
-        await api.enqueueBatch(requests);
-        pushToast({ title: `${requests.length} videos queued` });
-      } else {
-        await api.enqueue({
-          url: info.url,
-          title: info.title,
-          thumbnail: info.thumbnail,
-          channel: info.channel,
-          videoId: info.id,
-          format: chosenFormat,
-          options,
-        });
-        pushToast({ title: "Added to queue", body: info.title });
-      }
-      navigate("/queue");
-    } catch (err) {
-      pushToast({ title: "Could not queue", body: String(err) });
-    } finally {
-      setQueuing(false);
-    }
-  }
-
-  async function toggleFav() {
-    if (!info) return;
-    const next = await api.toggleFavorite({
-      url: info.url,
-      title: info.title,
-      thumbnail: info.thumbnail,
-      channel: info.channel,
-      videoId: info.id,
+          }))
+      : [
+          {
+            url: info.url,
+            title: info.title,
+            thumbnail: info.thumbnail,
+            channel: info.channel,
+            videoId: info.id,
+            format,
+            options,
+          },
+        ];
+    setQueuing(true);
+    const ok = await attempt("Could not add to queue", () => api.enqueueBatch(requests));
+    setQueuing(false);
+    if (!ok) return;
+    pushToast({
+      title: requests.length === 1 ? "Added to queue" : `${requests.length} videos added to queue`,
+      body: requests.length === 1 ? requests[0].title : undefined,
+      tone: "success",
     });
-    setFavorited(next);
-    useApp.getState().setFavorites(await api.getFavorites());
+    onQueued();
   }
-
-  function handleDragOver(event: DragEvent<HTMLElement>) {
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "copy";
-    setDragging(true);
-  }
-
-  function handleDragLeave(event: DragEvent<HTMLElement>) {
-    if (event.currentTarget.contains(event.relatedTarget as Node)) return;
-    setDragging(false);
-  }
-
-  function handleDrop(event: DragEvent<HTMLElement>) {
-    event.preventDefault();
-    setDragging(false);
-    const next = extractYoutubeUrlFromDrop(event.dataTransfer);
-    if (!next) {
-      pushToast({ title: "Drop a YouTube link", body: "Only YouTube URLs can be previewed." });
-      return;
-    }
-    void previewUrl(next);
-  }
-
-  const selectedCount = info?.kind === "playlist" ? selected.length : 1;
-  const queueLabel =
-    info?.kind === "playlist"
-      ? `Add ${selectedCount} to queue`
-      : "Add to queue";
 
   return (
-    <motion.section
-      variants={stagger}
-      initial="initial"
-      animate="animate"
-      className="relative max-w-4xl"
-      onDragEnter={handleDragOver}
-      onDragOver={handleDragOver}
-      onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
-    >
-      {dragging ? (
-        <div className="drop-overlay pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-box">
-          <p className="font-display text-xl">Drop YouTube link to preview</p>
-        </div>
-      ) : null}
-
-      <motion.div variants={item} className="flex items-center gap-4">
-        <BrandMark size={52} />
-        <h1 className="font-display text-6xl md:text-7xl tracking-tight leading-none">Vidora</h1>
-      </motion.div>
-      <motion.p variants={item} className="mt-4 max-w-xl text-lg opacity-70">
-        Paste a YouTube link, preview it, then queue the format you want.
-      </motion.p>
-
-      <motion.form variants={item} onSubmit={fetchInfo} className="mt-10 flex gap-3">
-        <label className="input input-lg glass flex-1 items-center gap-3 rounded-2xl border-0">
-          <Link2 size={18} className="opacity-50" />
-          <input
-            className="grow bg-transparent"
-            placeholder="Paste a YouTube link"
-            value={url}
-            onChange={(e) => {
-              setUrl(e.target.value);
-              if (info || error) resetPreview();
-            }}
-            aria-label="YouTube URL"
-          />
-        </label>
-        <motion.button
-          type="submit"
-          whileTap={{ scale: 0.97 }}
-          transition={springs.snappy}
-          className={clsx(
-            "btn btn-lg rounded-2xl px-8",
-            info ? "btn-ghost" : "btn-primary",
-          )}
-          disabled={loading || !url.trim() || engineBlocked}
-        >
-          {loading ? <span className="loading loading-spinner" /> : "Preview"}
-        </motion.button>
-      </motion.form>
-
-      {engineBlocked ? (
-        <motion.p variants={item} className="mt-4 text-sm text-warning">
-          {sidecar?.message}
-        </motion.p>
-      ) : null}
-
-      {loading ? <PreviewSkeleton /> : null}
-
-      {!loading && error ? (
-        <EmptyState
-          className="mt-8"
-          tone="error"
-          icon={AlertCircle}
-          title="Could not read that link"
-          body={error}
-          action={
-            <button className="btn btn-primary rounded-2xl" onClick={() => void previewUrl(url)}>
-              Try again
-            </button>
-          }
-        />
-      ) : null}
-
-      {!loading && !error && !info ? (
-        <EmptyState
-          className="mt-8"
-          icon={Link2}
-          title="Nothing to preview yet"
-          body="Paste a video or playlist URL, or drag a YouTube link onto this page. Download only media you have the right to save."
-        />
-      ) : null}
-
-      {info && !loading ? (
-        <GlassPanel className="mt-8 p-5">
-          <div className="flex gap-5">
-            {info.thumbnail ? (
-              <img
-                src={info.thumbnail}
-                alt=""
-                className="h-28 w-48 shrink-0 rounded-xl object-cover thumb-treatment"
-              />
-            ) : (
-              <div className="h-28 w-48 shrink-0 rounded-xl ambient-root" />
-            )}
-            <div className="min-w-0 flex-1">
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="text-caption uppercase tracking-[0.2em] opacity-50">
-                    {info.kind === "playlist" ? "Playlist" : "Ready"}
-                  </p>
-                  <h2 className="font-display text-2xl leading-tight">{info.title}</h2>
-                  <p className="mt-1 opacity-60">
-                    {info.channel}
-                    {info.duration ? ` · ${formatDuration(info.duration)}` : ""}
-                    {info.kind === "playlist" ? ` · ${info.entries.length} videos` : ""}
-                  </p>
-                </div>
-                <button
-                  className="btn btn-ghost btn-sm btn-circle shrink-0"
-                  onClick={() => void toggleFav()}
-                  aria-label={favorited ? "Remove favorite" : "Add favorite"}
-                >
-                  <Star size={16} className={favorited ? "fill-primary text-primary" : ""} />
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {info.kind === "playlist" ? (
-            <div className="mt-5">
-              <div className="flex flex-wrap items-center gap-3">
-                <label className="label cursor-pointer justify-start gap-2 py-0">
-                  <input
-                    ref={selectAllRef}
-                    type="checkbox"
-                    className="checkbox checkbox-sm checkbox-primary"
-                    checked={allVisibleSelected}
-                    onChange={(e) => {
-                      const ids = visibleEntries.map((entry) => entry.id);
-                      setSelected((curr) =>
-                        e.target.checked
-                          ? Array.from(new Set([...curr, ...ids]))
-                          : curr.filter((id) => !ids.includes(id)),
-                      );
-                    }}
-                  />
-                  <span className="text-sm">
-                    {selected.length} of {info.entries.length} selected
-                  </span>
-                </label>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-xs"
-                  onClick={() => setSelected(info.entries.map((entry) => entry.id))}
-                >
-                  All
-                </button>
-                <button type="button" className="btn btn-ghost btn-xs" onClick={() => setSelected([])}>
-                  None
-                </button>
-                {info.entries.length > 8 ? (
-                  <label className="input input-sm glass ml-auto max-w-xs items-center gap-2 border-0">
-                    <Search size={14} className="opacity-50" />
-                    <input
-                      placeholder="Filter playlist"
-                      value={playlistQuery}
-                      onChange={(e) => setPlaylistQuery(e.target.value)}
-                    />
-                  </label>
-                ) : null}
-              </div>
-              <div className="mt-3 max-h-64 space-y-1 overflow-y-auto pr-1">
-                {visibleEntries.length === 0 ? (
-                  <p className="px-2 py-4 text-sm opacity-50">No videos match that filter.</p>
-                ) : (
-                  visibleEntries.map((entry) => (
-                    <label
-                      key={entry.id}
-                      className="flex cursor-pointer items-center gap-3 rounded-xl px-2 py-1.5 text-sm hover:bg-base-100/40"
-                    >
-                      <input
-                        type="checkbox"
-                        className="checkbox checkbox-sm checkbox-primary"
-                        checked={selected.includes(entry.id)}
-                        onChange={(e) =>
-                          setSelected((curr) =>
-                            e.target.checked
-                              ? [...curr, entry.id]
-                              : curr.filter((id) => id !== entry.id),
-                          )
-                        }
-                      />
-                      {entry.thumbnail ? (
-                        <img
-                          src={entry.thumbnail}
-                          alt=""
-                          className="h-9 w-14 rounded-md object-cover thumb-treatment"
-                        />
-                      ) : (
-                        <div className="h-9 w-14 rounded-md bg-base-300" />
-                      )}
-                      <span className="min-w-0 flex-1 truncate">{entry.title}</span>
-                      {entry.duration ? (
-                        <span className="shrink-0 text-caption opacity-50">
-                          {formatDuration(entry.duration)}
-                        </span>
-                      ) : null}
-                    </label>
-                  ))
-                )}
-              </div>
-            </div>
-          ) : null}
-
-          <div className="mt-6">
-            <p className="mb-2 text-caption uppercase tracking-[0.16em] opacity-50">Format</p>
-            <FormatPicker
-              value={format}
-              onChange={(next) => {
-                setFormat(next);
-                setCustomId("");
-              }}
-            />
-            {info.formats.length > 0 ? (
-              <select
-                className="select select-sm mt-3 max-w-md bg-base-100/40"
-                value={customId}
-                onChange={(e) => setCustomId(e.target.value)}
-                aria-label="Exact format"
-              >
-                <option value="">Preset format</option>
-                {info.formats.slice(0, 40).map((itemFmt) => (
-                  <option key={itemFmt.id} value={itemFmt.id}>
-                    {itemFmt.label}
-                  </option>
-                ))}
-              </select>
+    <div className="surface mt-6 divide-y divide-base-content/12">
+      <div className="flex gap-5 p-5">
+        {info.id !== BATCH_ID ? <Thumb src={info.thumbnail} className="w-52" /> : null}
+        <div className="flex min-w-0 flex-1 items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="font-display line-clamp-3 text-xl leading-snug font-semibold">{info.title}</h2>
+            <p className="mt-2 text-sm text-muted">
+              {[
+                info.channel,
+                info.duration ? formatDuration(info.duration) : null,
+                isPlaylist ? `${info.entries.length} videos` : null,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </p>
+            {savedAs.length ? (
+              <p className="mt-2 text-sm text-success">
+                Already in your library ({Array.from(new Set(savedAs)).join(", ")})
+              </p>
             ) : null}
           </div>
-
-          <div className="mt-5">
-            <AdvancedOptions value={options} onChange={setOptions} />
-          </div>
-
-          <div className="mt-5 flex flex-wrap items-center gap-3">
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.97 }}
-              className="btn btn-primary btn-lg rounded-2xl gap-2 px-8"
-              disabled={queuing || engineBlocked || (info.kind === "playlist" && selected.length === 0)}
-              onClick={() => void queueCurrent()}
+          {info.id !== BATCH_ID ? (
+            <IconButton
+              label={favorited ? "Remove favorite" : "Add favorite"}
+              onClick={() => void toggleFavorite({ ...info, videoId: info.id })}
             >
-              {queuing ? <span className="loading loading-spinner loading-sm" /> : <Download size={18} />}
-              {queueLabel}
-            </motion.button>
-            <p className="text-sm opacity-50">{chosenFormat.label}</p>
-          </div>
-        </GlassPanel>
-      ) : null}
-    </motion.section>
-  );
-}
-
-function PreviewSkeleton() {
-  return (
-    <div className="glass mt-8 animate-pulse rounded-box p-5">
-      <div className="flex gap-5">
-        <div className="h-28 w-48 rounded-xl bg-base-300" />
-        <div className="flex-1 space-y-3 pt-1">
-          <div className="h-3 w-20 rounded bg-base-300" />
-          <div className="h-6 w-3/4 rounded bg-base-300" />
-          <div className="h-4 w-1/2 rounded bg-base-300" />
+              <Star size={18} className={favorited ? "fill-primary text-primary" : ""} />
+            </IconButton>
+          ) : null}
         </div>
+      </div>
+
+      {isPlaylist ? <EntryList entries={info.entries} selected={selected} onChange={setSelected} /> : null}
+
+      <div className="space-y-4 p-5">
+        <FormatPicker
+          value={format}
+          info={info}
+          onChange={(next) => {
+            setPreset(next);
+            setCustomId("");
+          }}
+        />
+        {info.formats.length > 0 ? (
+          <label className="grid grid-cols-[4rem_minmax(0,1fr)] items-center">
+            <span className="text-sm text-muted">Exact</span>
+            <select
+              className="select select-sm w-full max-w-md"
+              value={customId}
+              onChange={(e) => setCustomId(e.target.value)}
+            >
+              <option value="">Use the choice above</option>
+              {info.formats.map((raw) => (
+                <option key={raw.id} value={raw.id}>
+                  {[raw.label, formatBytes(raw.filesize)].filter(Boolean).join(" · ")}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+        <AdvancedOptions
+          value={options}
+          onChange={setOptions}
+          allowTrim={!isPlaylist}
+          trimProblem={trimProblem}
+        />
+      </div>
+
+      <div className="flex items-center justify-between gap-4 p-5">
+        <p className="text-sm text-muted">
+          {format.label}
+          {size ? ` · about ${formatBytes(size)}` : ""}
+        </p>
+        <button type="button" className="btn btn-primary px-6" disabled={blocked} onClick={() => void queue()}>
+          {queuing ? <span className="loading loading-spinner loading-sm" /> : <Download size={18} />}
+          {isPlaylist ? `Download ${selected.size} videos` : "Download"}
+        </button>
       </div>
     </div>
   );
 }
 
-function fromRawFormat(raw: FormatInfo): FormatSpec {
-  const selector = raw.hasVideo && !raw.hasAudio ? `${raw.id}+bestaudio` : raw.id;
-  return {
-    id: raw.id,
-    label: raw.label,
-    kind: "custom",
-    selector,
-  };
+function EntryList({
+  entries,
+  selected,
+  onChange,
+}: {
+  entries: PlaylistEntry[];
+  selected: Set<string>;
+  onChange: (next: Set<string>) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const selectAllRef = useRef<HTMLInputElement>(null);
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return entries;
+    return entries.filter((entry) => `${entry.title} ${entry.channel ?? ""}`.toLowerCase().includes(q));
+  }, [entries, query]);
+  const allVisible = visible.length > 0 && visible.every((entry) => selected.has(entry.id));
+  const someVisible = visible.some((entry) => selected.has(entry.id));
+
+  useEffect(() => {
+    if (selectAllRef.current) selectAllRef.current.indeterminate = someVisible && !allVisible;
+  }, [allVisible, someVisible]);
+
+  function set(ids: string[], on: boolean) {
+    const next = new Set(selected);
+    ids.forEach((id) => (on ? next.add(id) : next.delete(id)));
+    onChange(next);
+  }
+
+  return (
+    <div className="p-5">
+      <div className="flex h-8 items-center justify-between gap-3 px-2">
+        <label className="flex cursor-pointer items-center gap-3 text-sm">
+          <input
+            ref={selectAllRef}
+            type="checkbox"
+            className="checkbox checkbox-sm checkbox-primary"
+            checked={allVisible}
+            onChange={(e) => set(visible.map((entry) => entry.id), e.target.checked)}
+          />
+          {selected.size} of {entries.length} selected
+        </label>
+        {entries.length > 8 ? (
+          <label className="input input-sm w-64">
+            <Search size={14} className="text-muted" aria-hidden />
+            <input
+              placeholder="Filter list"
+              aria-label="Filter list"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </label>
+        ) : null}
+      </div>
+      <div className="mt-2 max-h-72 overflow-y-auto">
+        {visible.length === 0 ? <p className="px-2 py-4 text-sm text-muted">No videos match.</p> : null}
+        {visible.map((entry) => (
+          <label
+            key={entry.id}
+            className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-1.5 text-sm hover:bg-base-200"
+          >
+            <input
+              type="checkbox"
+              className="checkbox checkbox-sm checkbox-primary"
+              checked={selected.has(entry.id)}
+              onChange={(e) => set([entry.id], e.target.checked)}
+            />
+            <Thumb src={entry.thumbnail} className="w-16" />
+            <span className="min-w-0 flex-1 truncate">{entry.title}</span>
+            <span className="shrink-0 text-xs text-muted tabular-nums">{formatDuration(entry.duration)}</span>
+          </label>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function PreviewSkeleton({ label }: { label: string }) {
+  return (
+    <div className="surface mt-6 p-5" role="status">
+      <div className="flex animate-pulse gap-5">
+        <div className="aspect-video w-52 rounded-lg bg-base-300" />
+        <div className="flex-1 space-y-3 pt-1">
+          <div className="h-5 w-3/4 rounded bg-base-300" />
+          <div className="h-4 w-1/3 rounded bg-base-300" />
+        </div>
+      </div>
+      <p className="mt-4 text-sm text-muted">{label}</p>
+    </div>
+  );
 }

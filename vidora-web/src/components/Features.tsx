@@ -1,4 +1,4 @@
-import { Clipboard, Clapperboard, FolderLock, ListVideo, MoonStar, Music } from "lucide-react";
+import { Clipboard, Clapperboard, FolderLock, Library, ListVideo, Music } from "lucide-react";
 import { motion } from "motion/react";
 import { inView, item, springs, stagger } from "../motion/tokens";
 
@@ -10,23 +10,23 @@ const features = [
   },
   {
     icon: ListVideo,
-    title: "Queue that waits",
-    body: "Batch playlists, pause, resume, and run a few downloads at once.",
+    title: "A queue you control",
+    body: "Pause, resume and reorder. Close the app and pick up where you left off.",
   },
   {
     icon: Clipboard,
-    title: "Clipboard detect",
-    body: "Copy a YouTube link and Vidora offers it before you paste.",
+    title: "Paste one link or many",
+    body: "Videos, playlists and channels. Copied links are offered automatically.",
   },
   {
     icon: Clapperboard,
     title: "Trim and extras",
-    body: "Clip a range, embed chapters, thumbnails, and subtitles.",
+    body: "Save just a clip, with chapters, cover image and subtitles in your languages.",
   },
   {
-    icon: MoonStar,
-    title: "Light and dark",
-    body: "A quiet teal glass UI that stays out of the way.",
+    icon: Library,
+    title: "A library that remembers",
+    body: "Search, filter and sort past downloads, or fetch one again in another format.",
   },
   {
     icon: FolderLock,

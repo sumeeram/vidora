@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   isPermissionGranted,
@@ -8,7 +9,8 @@ import { api } from "../lib/api";
 import { checkForAppUpdate, installAppUpdate } from "../lib/updater";
 import { applyBrowserDemo, shouldLoadBrowserDemo } from "../lib/demoPreview";
 import { useApp } from "../store/app";
-import { useTheme } from "../store/theme";
+import { isThemeMode, useTheme } from "../store/theme";
+import { attempt } from "../lib/actions";
 import type { Job } from "../types";
 
 export function useAppBootstrap() {
@@ -19,14 +21,34 @@ export function useAppBootstrap() {
   const setFavorites = useApp((s) => s.setFavorites);
 
   useEffect(() => {
-    let unlistenQueue: (() => void) | undefined;
-    let unlistenHistory: (() => void) | undefined;
+    let disposed = false;
+    const unlisten: (() => void)[] = [];
+    const track = (stop: () => void) => {
+      if (disposed) stop();
+      else unlisten.push(stop);
+    };
 
     async function boot() {
       if (shouldLoadBrowserDemo()) {
         applyBrowserDemo();
         return;
       }
+      if (!isTauri()) {
+        setSidecar({
+          ready: false,
+          message:
+            "You are viewing Vidora in a browser. Downloads only work in the desktop app: run npm run tauri dev.",
+        });
+        return;
+      }
+
+      // Subscribe before loading, so no change slips in between.
+      track(await listen<Job[]>("queue:update", (event) => setQueue(event.payload)));
+      track(
+        await listen("history:update", async () => {
+          setHistory(await api.getHistory());
+        }),
+      );
 
       const [settings, sidecar, queue, history, favorites] = await Promise.all([
         api.getSettings(),
@@ -36,24 +58,27 @@ export function useAppBootstrap() {
         api.getFavorites(),
       ]);
       setSettings(settings);
-      if (settings.theme === "vidora-dark" || settings.theme === "vidora-light") {
-        useTheme.getState().setTheme(settings.theme);
-      }
+      if (isThemeMode(settings.theme)) useTheme.getState().setMode(settings.theme);
       setSidecar(sidecar);
       setQueue(queue);
       setHistory(history);
       setFavorites(favorites);
 
+      if (disposed) return;
+
+      const paused = queue.filter((job) => job.status === "paused").length;
+      if (paused > 0) {
+        useApp.getState().pushToast({
+          title: `${paused} unfinished ${paused === 1 ? "download" : "downloads"}`,
+          body: "Pick up where you left off.",
+          actionLabel: "Resume",
+          onAction: () => void attempt("Could not resume", api.resumeAll),
+        });
+      }
+
       if (!(await isPermissionGranted())) {
         await requestPermission();
       }
-
-      unlistenQueue = await listen<Job[]>("queue:update", (event) => {
-        setQueue(event.payload);
-      });
-      unlistenHistory = await listen("history:update", async () => {
-        setHistory(await api.getHistory());
-      });
 
       if (!import.meta.env.DEV) {
         try {
@@ -68,6 +93,7 @@ export function useAppBootstrap() {
                   useApp.getState().pushToast({
                     title: "Update failed",
                     body: String(err),
+                    tone: "error",
                   });
                 });
               },
@@ -81,11 +107,16 @@ export function useAppBootstrap() {
 
     void boot().catch((err) => {
       console.error(err);
+      useApp.getState().pushToast({
+        title: "Vidora did not start correctly",
+        body: String(err),
+        tone: "error",
+      });
     });
 
     return () => {
-      unlistenQueue?.();
-      unlistenHistory?.();
+      disposed = true;
+      unlisten.forEach((stop) => stop());
     };
   }, [setFavorites, setHistory, setQueue, setSettings, setSidecar]);
 }

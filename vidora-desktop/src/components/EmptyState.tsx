@@ -19,10 +19,11 @@ export function EmptyState({
 }) {
   return (
     <div
+      role={tone === "neutral" ? undefined : "alert"}
       className={clsx(
-        "glass rounded-box px-6 py-12 text-center",
-        tone === "error" && "border-error/30",
-        tone === "warning" && "border-warning/30",
+        "surface px-6 py-12 text-center",
+        tone === "error" && "border-error/50",
+        tone === "warning" && "border-warning/50",
         className,
       )}
     >
@@ -30,13 +31,14 @@ export function EmptyState({
         <Icon
           className={clsx(
             "mx-auto mb-3",
-            tone === "error" ? "text-error" : tone === "warning" ? "text-warning" : "opacity-40",
+            tone === "error" ? "text-error" : tone === "warning" ? "text-warning" : "text-muted",
           )}
           size={28}
+          aria-hidden
         />
       ) : null}
       <p className="font-display text-lg">{title}</p>
-      {body ? <p className="mx-auto mt-2 max-w-md text-sm opacity-60">{body}</p> : null}
+      {body ? <p className="mx-auto mt-2 max-w-md text-sm break-words text-muted">{body}</p> : null}
       {action ? <div className="mt-5 flex justify-center">{action}</div> : null}
     </div>
   );

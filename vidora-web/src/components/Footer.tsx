@@ -28,9 +28,9 @@ function BottomCta() {
           Free for Windows. Files stay on your computer.
         </p>
         <div className="relative mt-8 flex justify-center">
-          <DownloadCta glow />
+          <DownloadCta />
         </div>
-        <p className="relative mt-4 text-caption text-base-content/50">
+        <p className="relative mt-4 text-caption text-base-content/70">
           {hasInstaller()
             ? "Windows SmartScreen may appear until the app is signed."
             : "Set VITE_DOWNLOAD_URL to your GitHub Release installer after you publish."}
@@ -50,7 +50,7 @@ export function Footer() {
             <BrandMark size={22} animate={false} />
             <span className="font-display tracking-tight">Vidora</span>
           </a>
-          <p className="max-w-xl text-caption leading-relaxed text-base-content/55">
+          <p className="max-w-xl text-caption leading-relaxed text-base-content/70">
             Use Vidora only for media you have the right to download. You are
             responsible for following YouTube’s terms and copyright law.
           </p>
